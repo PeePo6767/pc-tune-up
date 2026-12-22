@@ -9,7 +9,7 @@ A small tune-up app for Windows. It shows what is slowing your PC down and what 
 
 ## Download
 
-Get `PC Tune-Up.exe` from the [latest release](../../releases/latest) and run it. There is nothing to install.
+Get `PC.Tune-Up.exe` from the [latest release](../../releases/latest) and run it. There is nothing to install.
 
 It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn't code-signed, so Windows may show a "Windows protected your PC" message the first time. If you would rather not trust a download, [build it yourself](#build-it-yourself); it takes a few seconds.
 
