@@ -1,0 +1,128 @@
+//! Draws the README pictures with made-up data, so nobody's real files or apps end up in them.
+//! Run with: ./build.ps1 -Screenshots
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::{Sandbox, TestKey};
+use egui_kittest::Harness;
+use pc_tune_up::advisor::Page;
+use pc_tune_up::cleaner::{self, CleanResult, CleanTarget};
+use pc_tune_up::proxy::ProxyStore;
+use pc_tune_up::services::{Reading, Services};
+use pc_tune_up::startup::StartupManager;
+use pc_tune_up::system::{ProcessId, RunningApp, Vitals};
+use pc_tune_up::ui::App;
+use pc_tune_up::win;
+use windows::Win32::UI::Shell::FOLDERID_System;
+
+const MB: u64 = 1 << 20;
+const GB: u64 = 1 << 30;
+
+#[test]
+#[ignore = "redraws the pictures in docs"]
+fn draw() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let (sandbox, key) = (Sandbox::new("pictures"), TestKey::new("pictures"));
+    for exe in ["notepad", "charmap", "mspaint", "calc", "write", "osk", "magnify", "msinfo32", "cleanmgr", "dfrgui", "mstsc"] {
+        key.add_startup(exe, &format!("{exe}.exe"));
+    }
+    for dark in [true, false] {
+        let mut window = Harness::builder()
+            .with_size([1100.0, 800.0])
+            .with_pixels_per_point(1.5)
+            .with_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light })
+            .wgpu()
+            .build_eframe(|cc| App::new(&cc.egui_ctx, Some(dark), demo(&sandbox, &key)).unwrap());
+        for step in 0..60 {
+            window.state_mut().show_reading(reading(step));
+        }
+        for (page, name) in [(Page::Overview, "overview"), (Page::Cleanup, "cleanup"), (Page::Running, "running")] {
+            window.state_mut().go(page);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(600) || window.state().is_settling() {
+                window.step();
+                std::thread::sleep(Duration::from_millis(10));
+                assert!(start.elapsed() < Duration::from_secs(20), "{name} never settled");
+            }
+            let file = docs.join(format!("{name}-{}.png", if dark { "dark" } else { "light" }));
+            window.render().unwrap().save(&file).unwrap();
+            println!("Drew {}", file.display());
+        }
+    }
+}
+
+fn demo(sandbox: &Sandbox, key: &TestKey) -> Services {
+    let target = |id: &str, name: &str, detail: &str, on_by_default| CleanTarget {
+        id: id.into(), name: name.into(), detail: detail.into(), on_by_default, ..Default::default()
+    };
+    let mut clean_targets = cleaner::build_targets();
+    clean_targets.retain(|t| ["temp", "reports", "bin"].contains(&t.id.as_str()));
+    clean_targets.extend([
+        target("web", "Browser cache", "Saved copies of web pages. Passwords, history and sign-ins are not touched.", true),
+        target("dev", "npm and pip download caches", "Packages are downloaded again the next time a project needs them.", false),
+        target("shaders", "Graphics shader cache", "Can grow very large. Games rebuild it, so they may stutter the first time you play again.", false),
+    ]);
+    Services {
+        startup: StartupManager::at(&key.0),
+        proxies: ProxyStore::open(&sandbox.path("none.txt")),
+        read: Arc::new(|| reading(60)),
+        clean_targets,
+        scan: |target| {
+            let bytes = match target.id.as_str() {
+                "shaders" => 38 * GB,
+                "temp" => 5 * GB + 300 * MB,
+                "web" => 2 * GB + 100 * MB,
+                "dev" => 940 * MB,
+                "bin" => 610 * MB,
+                _ => 85 * MB,
+            };
+            CleanResult { bytes, files: 100, ..Default::default() }
+        },
+        ..Services::real()
+    }
+}
+
+fn reading(step: u32) -> Reading {
+    let step = f64::from(step + 1);
+    let wave = (step / 5.0).sin() + (step / 2.3).sin() / 2.0;
+    Reading {
+        vitals: Vitals {
+            memory_total: 16 * GB,
+            memory_free: ((4.6 - 0.5 * wave) * GB as f64) as u64,
+            disk_total: 476 * GB,
+            disk_free: 58 * GB,
+            disk_name: "C:".into(),
+            uptime: Duration::from_secs(30 * 3600),
+        },
+        cpu: (0.19 + 0.09 * wave).max(0.04),
+        apps: vec![
+            app("browser", "Web browser", "magnify.exe", 2300, 0.021, 24),
+            app("photos", "Photo editor", "charmap.exe", 890, 0.048, 1),
+            app("explorer", "Windows Explorer", "", 412, 0.004, 1),
+            app("svchost", "Windows services", "", 388, 0.003, 71),
+            app("MsMpEng", "Microsoft Defender Antivirus", "", 341, 0.012, 1),
+            app("notepad", "Notepad", "notepad.exe", 164, 0.0, 3),
+            app("dwm", "Windows desktop display", "", 142, 0.009, 1),
+            app("mstsc", "Remote Desktop", "mstsc.exe", 118, 0.001, 1),
+            app("osk", "On-Screen Keyboard", "osk.exe", 46, 0.0, 1),
+            app("calc", "Calculator", "calc.exe", 38, 0.0, 1),
+        ],
+    }
+}
+
+fn app(process: &str, name: &str, icon: &str, megabytes: u64, cpu: f64, count: u32) -> RunningApp {
+    let path: Option<PathBuf> = (!icon.is_empty()).then(|| win::known_folder(&FOLDERID_System).unwrap().join(icon));
+    RunningApp {
+        process: process.into(),
+        name: name.into(),
+        can_close: path.is_some(),
+        path,
+        memory: megabytes * MB,
+        cpu,
+        ids: (1..=count).map(|pid| ProcessId { pid, created: 0 }).collect(),
+    }
+}

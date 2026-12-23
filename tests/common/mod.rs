@@ -1,0 +1,145 @@
+//! Things the checks share: throwaway folders, registry keys and stand-in proxies.
+#![allow(dead_code)] // each test file uses a part of this
+
+use std::fs::{self, File, FileTimes, OpenOptions};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+use winreg::RegKey;
+use winreg::enums::HKEY_CURRENT_USER;
+
+/// A folder that disappears at the end of the test.
+pub struct Sandbox(PathBuf);
+
+impl Sandbox {
+    pub fn new(name: &str) -> Self {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("sandbox-{name}-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        Self(std::path::absolute(folder).unwrap())
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    /// Makes a file of the given size and age.
+    pub fn file(&self, name: &str, bytes: usize, age_days: u64) -> PathBuf {
+        let path = self.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, vec![0; bytes]).unwrap();
+        set_age(&path, age_days, age_days);
+        path
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+/// Works for files and folders.
+pub fn set_age(path: &Path, created_days: u64, modified_days: u64) {
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000; // needed to open a folder
+    let file: File = OpenOptions::new().write(true).custom_flags(BACKUP_SEMANTICS).open(path).unwrap();
+    let ago = |days: u64| SystemTime::now() - Duration::from_secs(days * 86_400);
+    file.set_times(FileTimes::new().set_created(ago(created_days)).set_modified(ago(modified_days))).unwrap();
+}
+
+/// A registry key that disappears at the end of the test. Real startup entries live elsewhere.
+pub struct TestKey(pub String);
+
+impl TestKey {
+    pub fn new(name: &str) -> Self {
+        Self(format!(r"Software\PCTuneUpTest-{name}"))
+    }
+
+    pub fn add_startup(&self, name: &str, command: &str) {
+        let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(format!(r"{}\Run", self.0)).unwrap();
+        run.set_value(name, &command).unwrap();
+    }
+
+    pub fn open(&self, name: &str) -> RegKey {
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!(r"{}\{name}", self.0)).unwrap()
+    }
+}
+
+impl Drop for TestKey {
+    fn drop(&mut self) {
+        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// Passes everything on, as a proxy should.
+    Works,
+    WantsSignIn,
+    /// Answers, but is not a proxy.
+    NotAProxy,
+}
+
+/// A small stand-in proxy on this PC.
+pub struct StandIn {
+    pub address: String,
+    stop: Arc<AtomicBool>,
+}
+
+impl StandIn {
+    pub fn start(mode: Mode) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                if stopped.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::spawn(move || serve(client, mode));
+            }
+        });
+        Self { address, stop }
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(&self.address); // wakes the listener, so it can end
+    }
+}
+
+fn serve(mut client: TcpStream, mode: Mode) -> Option<()> {
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        client.read_exact(&mut byte).ok()?;
+        head.push(byte[0]);
+    }
+    let reply = match mode {
+        Mode::Works => "HTTP/1.1 200 OK\r\n\r\n",
+        Mode::WantsSignIn => "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        Mode::NotAProxy => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    };
+    if mode != Mode::Works {
+        return client.write_all(reply.as_bytes()).ok();
+    }
+    let head = String::from_utf8(head).ok()?;
+    let mut server = TcpStream::connect(head.split(' ').nth(1)?).ok()?;
+    client.write_all(reply.as_bytes()).ok()?;
+    let (mut from_client, mut to_server) = (client.try_clone().ok()?, server.try_clone().ok()?);
+    std::thread::spawn(move || std::io::copy(&mut from_client, &mut to_server));
+    std::io::copy(&mut server, &mut client).ok()?;
+    client.shutdown(std::net::Shutdown::Both).ok()
+}
+
+/// An address nothing listens on.
+pub fn dead_address() -> String {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string()
+}

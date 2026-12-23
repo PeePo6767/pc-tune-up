@@ -11,7 +11,7 @@ A small tune-up app for Windows. It shows what is slowing your PC down and what 
 
 Get `PC.Tune-Up.exe` from the [latest release](../../releases/latest) and run it. There is nothing to install.
 
-It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn't code-signed, so Windows may show a "Windows protected your PC" message the first time. If you would rather not trust a download, [build it yourself](#build-it-yourself); it takes a few seconds.
+It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn't code-signed, so Windows may show a "Windows protected your PC" message the first time. If you would rather not trust a download, [build it yourself](#build-it-yourself); it takes a few minutes.
 
 ## What it does
 
@@ -53,29 +53,33 @@ Your proxy list is a text file in `%APPDATA%\PC Tune-Up`. Proxy passwords are ne
 
 ## Build it yourself
 
-The app uses the C# compiler that comes with Windows, so you don't need Visual Studio or an SDK.
+The app is written in Rust. You need [Rust](https://rustup.rs) and Microsoft's C++ build tools, which the Rust installer offers to add.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1          # builds PC Tune-Up.exe
 powershell -ExecutionPolicy Bypass -File build.ps1 -Test    # runs the checks
 ```
 
-The checks work on dummy files and a made-up registry key and network connection. They need internet access, and a few read your real settings and write the same value back.
+The first build takes a few minutes because it also compiles the libraries. If the linker says it can't open a file, move the project to a folder with a shorter path.
 
-That compiler only understands C# 5, so newer syntax such as `$"..."` and `?.` won't build.
+The checks work on dummy files and a made-up registry key and network connection. They need internet access, and a few read your real settings and write the same value back.
 
 | File | |
 |---|---|
-| `src/Cleaner.cs` | What can be cleaned, and the rules that protect everything else |
-| `src/Startup.cs` | Startup apps |
-| `src/SystemState.cs` | Memory, processor, disk and running apps |
-| `src/Network.cs` | Proxy, DNS and connection |
-| `src/Tools.cs` | Large files, power plans, Windows settings |
-| `src/Advisor.cs` | Decides what the Overview says |
-| `src/MainView.cs`, `src/NetworkPage.cs` | The window |
-| `src/MainWindow.xaml` | Layout and styles |
+| `src/cleaner.rs` | What can be cleaned, and the rules that protect everything else |
+| `src/startup.rs` | Startup apps |
+| `src/system.rs` | Memory, processor, disk and running apps |
+| `src/files.rs` | Large files |
+| `src/network.rs`, `src/proxy.rs` | Connection, DNS and proxies |
+| `src/settings.rs` | Power plans and Windows settings |
+| `src/advisor.rs` | Decides what the Overview says |
+| `src/ui/` | The window, with one file per page |
 
-Bug reports and pull requests are welcome. If you change `Cleaner.cs`, please add a check for it in `tests/Tests.cs`.
+The window is drawn with [egui](https://github.com/emilk/egui) through DirectX 12, and uses the fonts that come with Windows.
+
+Version 1 was written in C#. Its code is still available under the [v1.0.0 tag](../../tree/v1.0.0).
+
+Bug reports and pull requests are welcome. If you change `cleaner.rs`, please add a check for it in `tests/engine.rs`.
 
 ## License
 

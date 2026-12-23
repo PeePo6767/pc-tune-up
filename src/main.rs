@@ -1,0 +1,60 @@
+// A window only, without a console next to it.
+#![windows_subsystem = "windows"]
+
+use std::sync::Arc;
+
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use egui::{IconData, ViewportBuilder};
+use pc_tune_up::services::Services;
+use pc_tune_up::ui::App;
+use pc_tune_up::{network, win};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // The app starts itself with administrator rights for this one change, then exits.
+    if arguments.first().is_some_and(|a| a == network::SET_DNS) {
+        std::process::exit(network::set_dns_from_arguments(&arguments[1..]));
+    }
+    std::panic::set_hook(Box::new(|problem| {
+        win::message_box(&format!("Something went wrong, so PC Tune-Up has to close.\n\n{problem}"));
+        std::process::exit(1);
+    }));
+
+    // Follows the Windows theme unless started with --light or --dark.
+    let has = |name: &str| arguments.iter().any(|a| a == name);
+    let dark = if has("--dark") { Some(true) } else if has("--light") { Some(false) } else { None };
+    if let Err(why) = open_window(dark) {
+        win::message_box(&format!("The window could not be opened.\n\n{why}"));
+        std::process::exit(1);
+    }
+}
+
+fn open_window(dark: Option<bool>) -> eframe::Result {
+    let mut graphics = WgpuSetupCreateNew::without_display_handle();
+    graphics.instance_descriptor.backends = wgpu::Backends::DX12;
+    // A tune-up app has no business waking a gaming graphics card.
+    graphics.power_preference = wgpu::PowerPreference::LowPower;
+    let device = graphics.device_descriptor.clone();
+    graphics.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..device(adapter) });
+
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title("PC Tune-Up")
+            .with_inner_size([1100.0, 780.0])
+            .with_min_inner_size([880.0, 580.0])
+            .with_icon(IconData::default()), // the window gets the program's own icon below
+        centered: true,
+        wgpu_options: WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(graphics), ..Default::default() },
+        ..Default::default()
+    };
+    eframe::run_native("PC Tune-Up", options, Box::new(move |cc| {
+        let mut app = App::new(&cc.egui_ctx, dark, Services::real()).ok_or("Windows has no usable fonts.")?;
+        if let Ok(handle) = cc.window_handle()
+            && let RawWindowHandle::Win32(window) = handle.as_raw()
+        {
+            app.adopt_window(window.hwnd.get());
+        }
+        Ok(Box::new(app))
+    }))
+}
