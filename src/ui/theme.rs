@@ -1,7 +1,8 @@
 //! Colors and fonts.
 //!
-//! Color rule: yellow (accent) marks what the user can act on. Measurements are drawn in data, a neutral.
-//! Type rule: Bahnschrift for titles and figures, Segoe UI for everything that is read as a sentence.
+//! Nearly black with a hint of green, thin outlines, and measurements drawn as dots. The light theme is pale sage.
+//! Color rule: lime (accent) marks what can be cleared. Green (on) is something that is switched on. Everything else is ink.
+//! Type rule: one family, Segoe UI. Titles and figures are its display cut.
 
 use std::sync::Arc;
 
@@ -12,24 +13,44 @@ use windows::Win32::UI::Shell::FOLDERID_Fonts;
 use crate::{settings, win};
 
 pub struct Theme {
+    pub dark: bool,
+    /// The title bar and the menu, around the page.
+    pub frame: Color32,
+    /// The selected menu item, and its outline.
+    pub chosen: Color32,
+    pub chosen_edge: Color32,
     pub bg: Color32,
     /// Panels.
     pub surface: Color32,
-    /// Buttons, icon plates and the selected menu item.
+    /// The part of a panel that says what is going on, and text boxes.
+    pub field: Color32,
+    /// Buttons and icon plates.
     pub raised: Color32,
+    /// Between rows.
     pub line: Color32,
+    /// Around panels and buttons.
     pub edge: Color32,
     /// Outlines of unticked boxes and switches.
     pub control: Color32,
     pub ink: Color32,
     pub muted: Color32,
     pub accent: Color32,
-    /// Yellow alone is too faint on white, so light mode outlines it.
-    pub accent_edge: Color32,
     pub on_accent: Color32,
+    /// The dust bunny.
+    pub lime: Color32,
+    /// The one button a page is for.
+    pub primary: Color32,
+    pub on_primary: Color32,
+    pub on: Color32,
+    pub on_on: Color32,
     pub data: Color32,
     pub data_soft: Color32,
     pub bad: Color32,
+    /// The sand after a cleanup, from the top down, with its crest and the words on it.
+    pub tide: Color32,
+    pub tide_deep: Color32,
+    pub foam: Color32,
+    pub on_tide: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -37,37 +58,63 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 static DARK: Theme = Theme {
-    bg: rgb(0x141517),
-    surface: rgb(0x1E2023),
-    raised: rgb(0x2C2F33),
-    line: rgb(0x2C2F33),
-    edge: rgb(0x50545B),
-    control: rgb(0x8C9198),
-    ink: rgb(0xF4F4F1),
-    muted: rgb(0xA4A8AE),
-    accent: rgb(0xFFC61A),
-    accent_edge: rgb(0xFFC61A),
-    on_accent: rgb(0x16181B),
-    data: rgb(0xC6CAD0),
-    data_soft: rgb(0x34383D),
-    bad: rgb(0xFF8272),
+    dark: true,
+    frame: rgb(0x050A09),
+    chosen: rgb(0x3B4140),
+    chosen_edge: rgb(0x565D5B),
+    bg: rgb(0x070E0D),
+    surface: rgb(0x0A1311),
+    field: rgb(0x101A15),
+    raised: rgb(0x131D1A),
+    line: rgb(0x18221F),
+    edge: rgb(0x2A3431),
+    control: rgb(0x7D8A86),
+    ink: rgb(0xEDF4F3),
+    muted: rgb(0x9AA5A2),
+    accent: rgb(0xB6F01A),
+    on_accent: rgb(0x0A1211),
+    lime: rgb(0xB6F01A),
+    primary: rgb(0xE8EBEB),
+    on_primary: rgb(0x0A1211),
+    on: rgb(0x6BD388),
+    on_on: rgb(0x07130C),
+    data: rgb(0xD3DAD8),
+    data_soft: rgb(0x232D2A),
+    bad: rgb(0xFF7B72),
+    tide: rgb(0xC8D0BB),
+    tide_deep: rgb(0xAEB89C),
+    foam: rgb(0xFFFFFF),
+    on_tide: rgb(0x0A1211),
 };
 
 static LIGHT: Theme = Theme {
-    bg: rgb(0xEEEFF1),
-    surface: rgb(0xFFFFFF),
-    raised: rgb(0xD9DCE1),
-    line: rgb(0xE3E5E8),
-    edge: rgb(0xB9BDC4),
-    control: rgb(0x6B7078),
-    ink: rgb(0x16181B),
-    muted: rgb(0x5A5F67),
-    accent: rgb(0xFFC61A),
-    accent_edge: rgb(0x16181B),
-    on_accent: rgb(0x16181B),
-    data: rgb(0x3B4048),
-    data_soft: rgb(0xDDE0E4),
-    bad: rgb(0xBF2A1B),
+    dark: false,
+    frame: rgb(0xCBD3BE),
+    chosen: rgb(0xF2F5EA),
+    chosen_edge: rgb(0x9FAA8E),
+    bg: rgb(0xE8ECDF),
+    surface: rgb(0xF3F6EC),
+    field: rgb(0xFBFCF7),
+    raised: rgb(0xFBFCF7),
+    line: rgb(0xDDE3D1),
+    edge: rgb(0xB9C2AA),
+    control: rgb(0x68735F),
+    ink: rgb(0x0E1713),
+    muted: rgb(0x4A554B),
+    accent: rgb(0x5F8A00),
+    on_accent: rgb(0xFFFFFF),
+    lime: rgb(0x8FCB00),
+    primary: rgb(0x0E1713),
+    on_primary: rgb(0xF3F6EC),
+    on: rgb(0x1F8049),
+    on_on: rgb(0xFFFFFF),
+    data: rgb(0x2C3831),
+    data_soft: rgb(0xCDD5C0),
+    bad: rgb(0xB3122F),
+    tide: rgb(0x1B2A22),
+    tide_deep: rgb(0x0E1713),
+    foam: rgb(0x8FCB00),
+    on_tide: rgb(0xEDF4F3),
 };
 
 pub fn theme(ui: &Ui) -> &'static Theme {
@@ -82,36 +129,30 @@ pub fn palette(dark: bool) -> &'static Theme {
 pub enum Face {
     Text,
     Strong,
-    Gauge,
-    GaugeStrong,
-    GaugeNarrow,
+    Display,
     Symbols,
 }
 
 impl Face {
-    const ALL: [Self; 6] = [Self::Text, Self::Strong, Self::Gauge, Self::GaugeStrong, Self::GaugeNarrow, Self::Symbols];
+    const ALL: [Self; 4] = [Self::Text, Self::Strong, Self::Display, Self::Symbols];
 
     fn name(self) -> &'static str {
         match self {
             Self::Text => "text",
             Self::Strong => "strong",
-            Self::Gauge => "gauge",
-            Self::GaugeStrong => "gauge-strong",
-            Self::GaugeNarrow => "gauge-narrow",
+            Self::Display => "display",
             Self::Symbols => "symbols",
         }
     }
 
-    /// Font files in the order to try them, with the weight and width to use if the file can vary.
+    /// Font files in the order to try them, with the weight and optical size to use if the file can vary.
     /// The later ones cover Windows 10, and the last ones exist on every Windows.
     #[allow(clippy::type_complexity)] // it only spells out the table below
     fn files(self) -> &'static [(&'static str, &'static [(&'static [u8; 4], f32)])] {
         match self {
             Self::Text => &[("SegUIVar.ttf", &[(b"wght", 400.0), (b"opsz", 10.5)]), ("segoeui.ttf", &[]), ("arial.ttf", &[])],
             Self::Strong => &[("SegUIVar.ttf", &[(b"wght", 600.0), (b"opsz", 10.5)]), ("seguisb.ttf", &[]), ("arialbd.ttf", &[])],
-            Self::Gauge => &[("bahnschrift.ttf", &[(b"wght", 400.0), (b"wdth", 100.0)]), ("segoeui.ttf", &[])],
-            Self::GaugeStrong => &[("bahnschrift.ttf", &[(b"wght", 600.0), (b"wdth", 100.0)]), ("seguisb.ttf", &[])],
-            Self::GaugeNarrow => &[("bahnschrift.ttf", &[(b"wght", 600.0), (b"wdth", 87.5)]), ("seguisb.ttf", &[])],
+            Self::Display => &[("SegUIVar.ttf", &[(b"wght", 620.0), (b"opsz", 28.0)]), ("seguisb.ttf", &[]), ("arialbd.ttf", &[])],
             Self::Symbols => &[("SegoeIcons.ttf", &[]), ("segmdl2.ttf", &[])],
         }
     }
@@ -132,9 +173,7 @@ fn install_fonts(ctx: &Context) -> bool {
             // The same file serves several faces, and is kept in memory once.
             let bytes = files.entry(*file).or_insert_with(|| std::fs::read(folder.join(file)).ok().map(Arc::new)).clone()?;
             let coords = VariationCoords::new(axes.iter().copied());
-            // Bahnschrift sits high in its line. Lowering it puts figures level with the text next to them.
-            let y_offset_factor = if *file == "bahnschrift.ttf" { 0.09 } else { 0.0 };
-            Some(FontData::from_blob(bytes, 0).tweak(FontTweak { coords, y_offset_factor, ..Default::default() }))
+            Some(FontData::from_blob(bytes, 0).tweak(FontTweak { coords, ..Default::default() }))
         });
         if let Some(data) = found {
             fonts.font_data.insert(face.name().into(), Arc::new(data));
@@ -167,7 +206,7 @@ pub fn apply(ctx: &Context, dark: bool) -> bool {
     let animate = settings::animations_on();
     ctx.all_styles_mut(|style| {
         style.text_styles = [TextStyle::Small, TextStyle::Body, TextStyle::Button, TextStyle::Heading, TextStyle::Monospace]
-            .map(|s| (s, Face::Text.at(13.0)))
+            .map(|s| (s, Face::Text.at(12.5)))
             .into();
         if !animate {
             style.animation_time = 0.0;

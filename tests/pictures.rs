@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, TestKey};
+use common::{Sandbox, TestKey, install};
 use egui_kittest::Harness;
 use pc_tune_up::advisor::Page;
+use pc_tune_up::apps::Places;
 use pc_tune_up::care::DriveCare;
 use pc_tune_up::cleaner::{self, CleanResult, CleanTarget};
 use pc_tune_up::hardware::{Hardware, MemorySpeed, Screen};
@@ -33,6 +34,24 @@ fn draw() {
     for exe in ["notepad", "charmap", "mspaint", "calc", "write", "osk", "magnify", "msinfo32", "cleanmgr", "dfrgui", "mstsc"] {
         key.add_startup(exe, &format!("{exe}.exe"));
     }
+    // Name, maker, version, date, megabytes and the Windows program that lends its icon.
+    for (name, maker, version, date, megabytes, icon) in [
+        ("Mountain Racer", "Pine Games", "1.8.2", "20261103", 64_300, "mstsc"),
+        ("Photo Editor", "Lightbox", "26.1", "20260914", 4_120, "msinfo32"),
+        ("Video Call", "Hello Apps", "5.17", "20261201", 612, "osk"),
+        ("Web Browser", "Open Web", "143.0", "20261218", 538, "magnify"),
+        ("Music Player", "Tune Works", "1.2.77", "20260806", 402, "charmap"),
+        ("Notes", "Paperless", "3.4.1", "20260522", 255, "calc"),
+        ("Zip Tool", "Small Tools", "24.08", "20250130", 6, "cleanmgr"),
+        ("Graphics Driver", "Chip Maker", "617.14", "20261209", 1_180, "dfrgui"),
+    ] {
+        install(&sandbox, &key, name, maker, None);
+        let entry = key.create(&format!(r"Microsoft\Windows\CurrentVersion\Uninstall\{name}"));
+        for (field, value) in [("DisplayVersion", version), ("InstallDate", date), ("DisplayIcon", &format!(r"%windir%\System32\{icon}.exe,0"))] {
+            entry.set_value(field, &value).unwrap();
+        }
+        entry.set_value("EstimatedSize", &(megabytes as u32 * 1024)).unwrap();
+    }
     for dark in [true, false] {
         let mut window = Harness::builder()
             .with_size([1100.0, 800.0])
@@ -43,7 +62,7 @@ fn draw() {
         for step in 0..60 {
             window.state_mut().show_reading(reading(step));
         }
-        for (page, name) in [(Page::Overview, "overview"), (Page::Cleanup, "cleanup"), (Page::Running, "running")] {
+        for (page, name) in [(Page::Overview, "overview"), (Page::Cleanup, "cleanup"), (Page::Running, "running"), (Page::Uninstall, "uninstall")] {
             window.state_mut().go(page);
             let start = Instant::now();
             while start.elapsed() < Duration::from_millis(600) || window.state().is_settling() {
@@ -98,6 +117,7 @@ fn demo(sandbox: &Sandbox, key: &TestKey) -> Services {
             saving_power: false,
         },
         care: |_| Ok(false),
+        places: Places::at(&key.0, &sandbox.path("")),
         ..Services::real()
     }
 }

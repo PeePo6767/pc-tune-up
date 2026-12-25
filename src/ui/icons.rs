@@ -5,14 +5,19 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
+use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::Win32::UI::Shell::{ExtractIconExW, SHFILEINFOW, SHGFI_ICON, SHGetFileInfoW};
+use windows::Win32::UI::Shell::{
+    ExtractIconExW, IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGetFileInfoW, SIIGBF_ICONONLY,
+};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows::core::HSTRING;
+
+use crate::apps::STORE_ICON;
 
 type Loaded = (PathBuf, Option<ColorImage>);
 
@@ -66,6 +71,9 @@ impl Icons {
 }
 
 fn read(path: &Path) -> Option<ColorImage> {
+    if let Some(app) = path.to_str().filter(|p| p.starts_with(STORE_ICON)) {
+        return store_icon(app);
+    }
     let icon = find(path)?;
     let image = to_image(icon);
     // SAFETY: `find` handed over the icon, and nothing uses it any more.
@@ -87,6 +95,20 @@ fn find(path: &Path) -> Option<HICON> {
         let mut info = SHFILEINFOW::default();
         SHGetFileInfoW(&name, FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON);
         (!info.hIcon.is_invalid()).then_some(info.hIcon)
+    }
+}
+
+/// The icon of a Store app, which the shell draws from pictures inside the app.
+fn store_icon(name: &str) -> Option<ColorImage> {
+    // SAFETY: standard shell objects, used on this thread only. The bitmap is deleted after copying.
+    unsafe {
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(name), None).ok()?;
+        let bitmap = item.GetImage(SIZE { cx: 48, cy: 48 }, SIIGBF_ICONONLY).ok()?;
+        let read = pixels(bitmap);
+        let _ = DeleteObject(bitmap.into());
+        let (width, height, mut bytes) = read?;
+        bytes.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2)); // Windows stores blue first
+        Some(ColorImage::from_rgba_premultiplied([width, height], &bytes))
     }
 }
 

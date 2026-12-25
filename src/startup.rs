@@ -311,7 +311,7 @@ pub(crate) fn find_launched(exe: &Path, process: &str) -> Option<PathBuf> {
     versions.into_iter().map(|(_, folder)| folder.join(format!("{process}.exe"))).find(|p| p.is_file())
 }
 
-fn resolve_shortcut(file: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_shortcut(file: &Path) -> Option<PathBuf> {
     let mut buffer = [0u16; 1024];
     // SAFETY: standard shell objects, used on this thread only.
     unsafe {
@@ -324,7 +324,7 @@ fn resolve_shortcut(file: &Path) -> Option<PathBuf> {
     (!target.is_empty()).then(|| PathBuf::from(target))
 }
 
-fn expand(text: &str) -> String {
+pub(crate) fn expand(text: &str) -> String {
     let source = HSTRING::from(text);
     // SAFETY: the second call gets a buffer of the size the first one asked for.
     unsafe {

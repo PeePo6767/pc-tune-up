@@ -199,3 +199,13 @@ fn size_on_disk(path: &[u16]) -> Option<u64> {
         (!failed).then_some((high as u64) << 32 | low as u64)
     }
 }
+
+/// Everything in a folder together. Links are not followed.
+pub fn folder_size(folder: &Path) -> u64 {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.filter_map(|e| Some((e.metadata().ok()?, e))).map(|(info, entry)| match () {
+        _ if crate::cleaner::is_link(&info) => 0,
+        _ if info.is_dir() => folder_size(&entry.path()),
+        _ => info.len(),
+    }).sum()
+}

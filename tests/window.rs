@@ -8,16 +8,17 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Mode, Sandbox, StandIn, TestKey, dead_address};
+use common::{Mode, Sandbox, StandIn, TestKey, dead_address, install};
 use egui::{Key, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pc_tune_up::advisor::Page;
+use pc_tune_up::apps::Places;
 use pc_tune_up::care::{DriveCare, Job};
-use pc_tune_up::cleaner::{CleanPath, CleanTarget};
+use pc_tune_up::cleaner::{CleanPath, CleanResult, CleanTarget};
 use pc_tune_up::proxy::{ProxyState, ProxyStore, WindowsProxy};
 use pc_tune_up::services::{Checkup, Reading, Services};
-use pc_tune_up::settings::{Switches, Tweak};
+use pc_tune_up::settings::{Switches, Tweak, animations_on};
 use pc_tune_up::startup::StartupManager;
 use pc_tune_up::system::{ProcessMonitor, Vitals};
 use pc_tune_up::ui::App;
@@ -38,6 +39,7 @@ fn harmless(sandbox: &Sandbox, key: &TestKey) -> Services {
         clean_targets: Vec::new(),
         switches: Switches { read: |_| true, write: |_, _| Err("Not in a test.".into()), before: sandbox.path("before.txt") },
         care: |_| Err("Not in a test.".into()),
+        places: Places::at(&key.0, &sandbox.path("")),
         ..Services::real()
     }
 }
@@ -98,6 +100,7 @@ fn every_page_opens_from_the_menu() {
     for (name, sign) in [
         ("Cleanup", "Choose what to remove."),
         ("Drive care", "Optimize drive"),
+        ("Uninstall apps", "No apps found"),
         ("Startup apps", "No apps start with Windows"),
         ("Running apps", "Biggest memory users first."),
         ("Network", "DNS server"),
@@ -112,6 +115,88 @@ fn every_page_opens_from_the_menu() {
             wait_for(&mut window, "Stopped.");
         }
     }
+}
+
+#[test]
+fn an_app_is_uninstalled_together_with_what_it_leaves_behind() {
+    let (sandbox, key) = (Sandbox::new("uninstall"), TestKey::new("uninstall"));
+    install(&sandbox, &key, "Demo Player", "Demo Works", Some(r"Programs\Demo Player"));
+    install(&sandbox, &key, "Demo Runtime", "Demo Works", None);
+    let settings = sandbox.file(r"Settings\Demo Player\settings.ini", 10, 1);
+    let shared = sandbox.file(r"Shared\Demo Player\keep.txt", 10, 1);
+    key.create("Demo Player").set_value("Volume", &"7").unwrap();
+
+    let mut window = open(harmless(&sandbox, &key));
+    window.state_mut().go(Page::Uninstall);
+    wait_for(&mut window, "Demo Player");
+    assert!(shows(&window, "Parts that other apps need"), "the runtime is kept apart");
+    fill(&mut window, "Find an app", "runtime");
+    assert!(!shows(&window, "Uninstall Demo Player") && shows(&window, "Uninstall Demo Runtime"));
+    fill(&mut window, "Find an app", "demo player");
+
+    press(&mut window, "Uninstall Demo Player");
+    assert!(shows(&window, "Uninstall Demo Player?"));
+    press(&mut window, "Cancel");
+    assert!(key.open(r"Microsoft\Windows\CurrentVersion\Uninstall").open_subkey("Demo Player").is_ok(), "Cancel changes nothing");
+
+    press(&mut window, "Uninstall Demo Player");
+    press(&mut window, "Uninstall");
+    wait_for(&mut window, "Demo Player is gone, but left 4 things behind");
+    let kept = format!("Data for all users: {}", shared.parent().unwrap().display());
+    click(&mut window, Role::CheckBox, &kept);
+    click(&mut window, Role::CheckBox, "Keep a way back"); // leaves the real Recycle Bin alone
+    press(&mut window, "Remove leftovers");
+    assert!(shows(&window, "This can't be undone.") && shows(&window, "This includes what the app saved"));
+    assert!(settings.is_file(), "nothing goes before the answer");
+    press(&mut window, "Delete for good");
+    wait_for(&mut window, "1 thing of Demo Player left");
+    assert!(!settings.exists() && shared.is_file() && !sandbox.path(r"Programs\Demo Player").exists());
+    assert!(RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!(r"{}\Demo Player", key.0)).is_err());
+
+    click(&mut window, Role::CheckBox, &kept);
+    press(&mut window, "Remove leftovers");
+    press(&mut window, "Delete for good");
+    wait_for(&mut window, "No trace of Demo Player is left");
+    press(&mut window, "Done");
+    wait_for(&mut window, "Demo Runtime");
+}
+
+#[test]
+fn waiting_for_an_uninstaller_can_be_stopped() {
+    let (sandbox, key) = (Sandbox::new("stop-waiting"), TestKey::new("stop-waiting"));
+    install(&sandbox, &key, "Stubborn", "Maker", None);
+    install(&sandbox, &key, "Ghost", "Maker", Some(r"Programs\Ghost"));
+    let entry = |name: &str| key.create(&format!(r"Microsoft\Windows\CurrentVersion\Uninstall\{name}"));
+    entry("Stubborn").set_value("UninstallString", &"whoami.exe").unwrap(); // ends without removing anything
+    entry("Ghost").set_value("UninstallString", &r"C:\No Such Folder\gone.exe").unwrap();
+
+    let mut window = open(harmless(&sandbox, &key));
+    window.state_mut().go(Page::Uninstall);
+    wait_for(&mut window, "Stubborn");
+    press(&mut window, "Uninstall Stubborn");
+    press(&mut window, "Uninstall");
+    wait_for(&mut window, "The app is still on this PC");
+    press(&mut window, "Stop waiting");
+    wait_for(&mut window, "Uninstall Stubborn");
+
+    press(&mut window, "Uninstall Ghost");
+    press(&mut window, "Uninstall");
+    wait_for(&mut window, "Ghost has no uninstaller");
+    press(&mut window, "Look for it");
+    wait_for(&mut window, "2 things of Ghost found");
+    press(&mut window, "Leave the rest");
+    wait_for(&mut window, "Uninstall Ghost");
+    assert!(sandbox.path(r"Programs\Ghost\Ghost.exe").is_file());
+
+    // A store that keeps its games in its own folder.
+    install(&sandbox, &key, "Game Store", "Maker", Some(r"Programs\Game Store"));
+    install(&sandbox, &key, "Hill Racer", "Maker", Some(r"Programs\Game Store\games\Hill Racer"));
+    window.state_mut().go(Page::Overview);
+    window.state_mut().go(Page::Uninstall);
+    wait_for(&mut window, "Uninstall Game Store");
+    press(&mut window, "Uninstall Game Store");
+    assert!(shows(&window, "Hill Racer is inside its folder, and will probably be removed too."));
+    press(&mut window, "Cancel");
 }
 
 #[test]
@@ -184,6 +269,68 @@ fn cleaning_up_asks_first_and_deletes_only_what_is_ticked() {
     press(&mut window, "Delete files");
     wait_for(&mut window, "Freed 3 KB.");
     assert!(!junk.exists() && keep.exists(), "only what was ticked is deleted");
+}
+
+#[test]
+fn a_click_on_the_tide_does_not_reach_the_buttons_below() {
+    let (sandbox, key) = (Sandbox::new("tide"), TestKey::new("tide"));
+    sandbox.file(r"junk\a.tmp", 2 << 20, 30);
+    let mut services = harmless(&sandbox, &key);
+    let paths = vec![CleanPath { root: sandbox.path("junk"), min_age_days: 0 }];
+    services.clean_targets = vec![CleanTarget { id: "junk".into(), name: "Junk".into(), on_by_default: true, paths, ..Default::default() }];
+    let mut window = open(services);
+    window.state_mut().go(Page::Cleanup);
+    wait_for(&mut window, "2 MB selected");
+    press(&mut window, "Clean up");
+    press(&mut window, "Delete files");
+    wait_for(&mut window, "Freed 2 MB.");
+    if !animations_on() {
+        return; // no tide then
+    }
+    wait_for(&mut window, "Nothing selected"); // the scan after it, so the button works again
+    let button = |window: &Harness<App>| window.get_by_role_and_label(Role::Button, "Scan again").rect().center();
+    let click_there = |window: &mut Harness<App>| {
+        let at = button(window);
+        window.hover_at(at);
+        window.step();
+        window.drag_at(at);
+        window.step();
+        window.drop_at(at);
+        window.step();
+        window.step();
+    };
+    click_there(&mut window);
+    assert!(shows(&window, "Freed 2 MB."), "the button is out of sight, so the click only sends the tide back");
+    std::thread::sleep(Duration::from_millis(900));
+    window.step();
+    window.step();
+    click_there(&mut window);
+    assert!(!shows(&window, "Freed 2 MB."), "with the tide gone, the button works");
+}
+
+#[test]
+fn sizes_stay_with_their_names_when_rows_move() {
+    let (sandbox, key) = (Sandbox::new("rows"), TestKey::new("rows"));
+    let mut services = harmless(&sandbox, &key);
+    let target = |name: &str| CleanTarget { id: name.into(), name: name.into(), on_by_default: true, ..Default::default() };
+    services.clean_targets = ["Small", "Empty one", "Large", "Busy"].map(target).into();
+    services.scan = |t| {
+        let bytes = match t.id.as_str() { "Small" => 3 << 20, "Large" => 7 << 20, "Busy" => 9 << 20, _ => 0 };
+        CleanResult { bytes, files: bytes, blocked: (t.id == "Busy").then(|| "Busy is open.".into()), ..Default::default() }
+    };
+    let mut window = open(services);
+    wait(&mut window, "the first scan", |w| !shows(w, "Checking this PC"));
+    window.state_mut().go(Page::Cleanup); // moves the rows, while a second scan is on its way
+    wait_for(&mut window, "10 MB selected");
+    window.step();
+    let height = |window: &Harness<App>, role, name| window.get_by_role_and_label(role, name).rect().center().y;
+    for (name, size) in [("Large", "7 MB"), ("Small", "3 MB")] {
+        let apart = height(&window, Role::CheckBox, name) - height(&window, Role::Label, size);
+        assert!(apart.abs() < 6.0, "{size} should be next to {name}");
+    }
+    assert!(height(&window, Role::CheckBox, "Large") < height(&window, Role::CheckBox, "Small"), "the largest comes first");
+    assert!(shows(&window, "Close these apps first") && window.query_by_role_and_label(Role::CheckBox, "Busy").is_none());
+    assert!(shows(&window, "Already empty: Empty one.") && window.query_by_role_and_label(Role::CheckBox, "Empty one").is_none());
 }
 
 #[test]

@@ -544,7 +544,7 @@ fn advice_fits_the_pc() {
     assert!(advisor::review(&struggling, &[], 0, &held_back).iter().any(|f| f.action.is_some_and(|a| a.1 == Page::Care) && f.figure == "12.0 GB"));
 
     let headline = advisor::summarize(4, 4 * GB, 96 * GB);
-    assert!(headline.offers_cleanup && headline.title.ends_with("100.0\u{a0}GB") && headline.detail.contains("96.0 GB"), "leads with the space that can be freed");
+    assert!(headline.offers_cleanup && headline.title.ends_with("100.0\u{a0}GB") && headline.detail.contains("96.0\u{a0}GB"), "leads with the space that can be freed");
     assert!(!advisor::summarize(4, GB / 2, 0).offers_cleanup, "does not make a fuss about a little junk");
 }
 

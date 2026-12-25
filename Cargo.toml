@@ -1,9 +1,9 @@
 [package]
 name = "pc-tune-up"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 license = "MIT"
-description = "A small, honest tune-up app for Windows: cleanup, startup apps, memory, large files, DNS and proxies."
+description = "A small, honest tune-up app for Windows: cleanup, uninstalling, startup apps, memory, large files, DNS and proxies."
 repository = "https://github.com/PeePo6767/pc-tune-up"
 publish = false
 
@@ -21,6 +21,11 @@ winreg = "0.56"
 [dependencies.windows]
 version = "0.62"
 features = [
+    "ApplicationModel",
+    "ApplicationModel_Core",
+    "Foundation",
+    "Foundation_Collections",
+    "Management_Deployment",
     "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_Globalization",
@@ -44,9 +49,12 @@ features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
     "Win32_System_SystemInformation",
+    "Win32_System_TaskScheduler",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_System_Variant",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
@@ -67,6 +75,13 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 1
 debug = false
+
+# Drawing is the only thing the app does all the time, so there speed counts more than size.
+[profile.release.package]
+egui = { opt-level = 3 }
+epaint = { opt-level = 3 }
+emath = { opt-level = 3 }
+ecolor = { opt-level = 3 }
 
 [profile.release]
 opt-level = "s"

@@ -3,14 +3,18 @@
 mod care;
 mod chart;
 mod cleanup;
+mod dots;
 mod icons;
 mod large;
 mod network;
 mod overview;
 mod running;
+mod scene;
 mod settings;
 mod startup;
 mod theme;
+mod tide;
+mod uninstall;
 mod widgets;
 
 use std::collections::VecDeque;
@@ -18,7 +22,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::Frame as WindowFrame;
-use egui::{Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Modal, Rect, Ui, ViewportCommand, pos2, vec2};
+use egui::{Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Modal, Rect, Stroke, StrokeKind, Ui, ViewportCommand, pos2, vec2};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 
@@ -28,10 +32,12 @@ use crate::system::{RunningApp, Vitals};
 use crate::win::{self, Started};
 use chart::History;
 use icons::Icons;
+use scene::Scene;
+use tide::Tide;
 use widgets as w;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
-const SIDEBAR: f32 = 216.0;
+const SIDEBAR: f32 = 200.0;
 
 /// Symbols from the Windows icon font, for rows without a real icon.
 const WINDOWS_SYMBOL: &str = "\u{E770}";
@@ -39,13 +45,14 @@ const MISSING_SYMBOL: &str = "\u{E7BA}";
 const FILE_SYMBOL: &str = "\u{E8A5}";
 
 /// Page, symbol, name, and the distance to the next one.
-const MENU: [(Page, &str, &str, f32); 8] = [
-    (Page::Overview, "\u{EC4A}", "Overview", 16.0),
+const MENU: [(Page, &str, &str, f32); 9] = [
+    (Page::Overview, "\u{EC4A}", "Overview", 14.0),
     (Page::Cleanup, "\u{E74D}", "Cleanup", 2.0),
     (Page::Large, "\u{E8B7}", "Large files", 2.0),
-    (Page::Care, "\u{EDA2}", "Drive care", 16.0),
+    (Page::Care, "\u{EDA2}", "Drive care", 14.0),
+    (Page::Uninstall, "\u{ECAA}", "Uninstall apps", 2.0),
     (Page::Startup, "\u{E7E8}", "Startup apps", 2.0),
-    (Page::Running, "\u{E71D}", "Running apps", 16.0),
+    (Page::Running, "\u{E71D}", "Running apps", 14.0),
     (Page::Network, "\u{E774}", "Network", 2.0),
     (Page::Settings, "\u{E713}", "Speed settings", 0.0),
 ];
@@ -79,10 +86,14 @@ pub struct App {
     sampling: bool,
     next_sample: Instant,
     checkup: Option<Checkup>,
+    /// The dots and the bunny on the Overview.
+    scene: Scene,
+    tide: Option<Tide>,
 
     cleanup: cleanup::Cleanup,
     large: large::Large,
     care: care::Care,
+    uninstall: uninstall::Uninstall,
     startup: startup::Startup,
     running: running::Running,
     network: network::Network,
@@ -131,8 +142,11 @@ impl App {
             sampling: false,
             next_sample: Instant::now(),
             checkup: None,
+            scene: Default::default(),
+            tide: None,
             large: Default::default(),
             care: Default::default(),
+            uninstall: Default::default(),
             startup: Default::default(),
             running: Default::default(),
             network: Default::default(),
@@ -149,8 +163,8 @@ impl App {
         self.window = window;
         win::set_window_icon(window);
         let dark = self.ctx.theme() == egui::Theme::Dark;
-        let bg = theme::palette(dark).bg;
-        let color = u32::from_le_bytes([bg.r(), bg.g(), bg.b(), 0]);
+        let frame = theme::palette(dark).frame;
+        let color = u32::from_le_bytes([frame.r(), frame.g(), frame.b(), 0]);
         let set = |attribute: DWMWINDOWATTRIBUTE, value: u32| {
             // SAFETY: the window belongs to this app, and both attributes are four bytes long.
             unsafe { let _ = DwmSetWindowAttribute(HWND(window as *mut _), attribute, (&raw const value).cast(), 4); }
@@ -228,7 +242,7 @@ impl App {
 
     /// Whether something is still on its way that will change the picture.
     pub fn is_settling(&self) -> bool {
-        self.icons.is_loading() || self.cleanup.found().is_none() || self.vitals.is_none() || self.checkup.is_none()
+        self.page == Page::Overview && self.scene.moving || self.icons.is_loading() || self.cleanup.found().is_none() || self.vitals.is_none() || self.checkup.is_none()
     }
 
     // ---- Moving around ---------------------------------------------------------------------
@@ -240,6 +254,7 @@ impl App {
         self.page = page;
         self.page_since = Instant::now();
         match page {
+            Page::Uninstall => self.load_apps(),
             Page::Startup => self.load_startup(),
             Page::Settings => self.load_settings(),
             Page::Running => self.update_running(true),
@@ -253,13 +268,22 @@ impl App {
 
     pub fn show(&mut self, ui: &mut Ui) {
         let window = ui.max_rect();
-        ui.painter().rect_filled(window, 0.0, theme::theme(ui).bg);
+        let t = theme::theme(ui);
+        ui.painter().rect_filled(window, 0.0, t.frame);
         let (left, right) = window.split_left_right_at_x(window.left() + SIDEBAR);
+        // The outline runs along the menu and the title bar. Its other two sides are outside the window.
+        let sheet = Rect::from_min_max(right.min, right.max + vec2(2.0, 2.0));
+        ui.painter().rect(sheet, CornerRadius { nw: 10, ..CornerRadius::ZERO }, t.bg, Stroke::new(1.0, t.line), StrokeKind::Inside);
+        let playing = self.page == Page::Overview;
+        if playing {
+            self.scene.tick(ui, self.animate);
+            self.scene.show_specks(ui, window);
+        }
 
-        let menu = Rect::from_min_max(pos2(left.left() + 12.0, left.top() + 16.0), pos2(left.right(), left.bottom() - 20.0));
+        let menu = Rect::from_min_max(pos2(left.left() + 10.0, left.top() + 10.0), pos2(left.right() - 10.0, left.bottom() - 14.0));
         w::inside(ui, menu, "menu", |ui| self.show_menu(ui));
 
-        let page = Rect::from_min_max(pos2(right.left() + 28.0, right.top() + 16.0), pos2(right.right() - 8.0, right.bottom()));
+        let page = Rect::from_min_max(pos2(right.left() + 28.0, right.top() + 20.0), pos2(right.right() - 8.0, right.bottom()));
         w::inside(ui, page, MENU.iter().find(|m| m.0 == self.page).map_or("", |m| m.2), |ui| {
             self.fade_in(ui);
             match self.page {
@@ -267,12 +291,22 @@ impl App {
                 Page::Cleanup => self.show_cleanup(ui),
                 Page::Large => self.show_large(ui),
                 Page::Care => self.show_care(ui),
+                Page::Uninstall => self.show_uninstall(ui),
                 Page::Startup => self.show_startup(ui),
                 Page::Running => self.show_running(ui),
                 Page::Network => self.show_network(ui),
                 Page::Settings => self.show_settings(ui),
             }
         });
+        if playing && self.page == Page::Overview {
+            if self.dialogs.is_empty() {
+                self.scene.show_bunny(ui, right);
+            }
+            self.scene.ask_for_next_frame(ui);
+        }
+        if self.tide.as_mut().is_some_and(|tide| !tide.show(ui.ctx())) {
+            self.tide = None;
+        }
         self.show_dialog();
     }
 
@@ -288,15 +322,14 @@ impl App {
     fn show_menu(&mut self, ui: &mut Ui) {
         let t = theme::theme(ui);
         for (page, symbol, name, below) in MENU {
-            let rect = w::block(ui, 39.0);
+            let rect = w::block(ui, 34.0);
             if w::menu_item(ui, rect, symbol, name, page == self.page) {
                 self.go(page);
             }
             ui.add_space(below);
         }
-
         let foot = ui.max_rect();
-        let (left, width) = (foot.left() + 8.0, foot.width() - 8.0);
+        let (left, width) = (foot.left() + 4.0, foot.width() - 8.0);
         if self.elevated {
             let note = w::wrapped(ui, "Running as administrator.", w::SMALL, t.muted, width);
             w::put(ui, Align2::LEFT_BOTTOM, pos2(left, foot.bottom()), note);
@@ -314,6 +347,10 @@ impl App {
     fn restart_as_admin(&mut self) {
         if self.cleanup.is_cleaning() {
             self.tell("Wait for the cleanup to finish first.");
+            return;
+        }
+        if self.uninstall.is_busy() {
+            self.tell("Finish uninstalling first.");
             return;
         }
         match win::start_as_admin("") {
@@ -347,9 +384,9 @@ impl App {
         let Some(dialog) = self.dialogs.front_mut() else { return };
         let ctx = self.ctx.clone();
         let t = theme::palette(ctx.theme() == egui::Theme::Dark);
-        let frame = Frame::NONE.fill(t.surface).stroke(egui::Stroke::new(1.0, t.edge)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(24));
+        let frame = Frame::NONE.fill(t.surface).stroke(Stroke::new(1.0, t.chosen_edge)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(22));
         let mut answer = None;
-        let shown = Modal::new(Id::unique("question")).frame(frame).backdrop_color(Color32::from_black_alpha(130)).show(&ctx, |ui| {
+        let shown = Modal::new(Id::unique("question")).frame(frame).backdrop_color(Color32::from_rgba_unmultiplied(2, 6, 5, 170)).show(&ctx, |ui| {
             ui.set_width(440.0);
             w::announce(&w::paragraph(ui, &dialog.title, w::SECTION, t.ink, f32::INFINITY));
             ui.add_space(10.0);
@@ -403,39 +440,43 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.stop_search();
+        self.stop_waiting();
     }
 }
 
-/// One measurement in its own panel: a name, a large figure, its history and a line of detail.
+/// One measurement: a name, a large figure, its history and a line of detail.
 struct Meter<'a> {
     name: &'a str,
     value: &'a str,
-    size: f32,
     history: &'a History,
     format: fn(f64) -> String,
     detail: &'a str,
 }
 
-/// Draws panels of the same size next to each other.
+/// Draws measurements next to each other on one panel.
 fn show_meters(ui: &mut Ui, meters: &[Meter]) {
-    const GAP: f32 = 14.0;
-    let t = theme::theme(ui);
-    let width = (ui.available_width() - GAP * (meters.len() - 1) as f32) / meters.len() as f32;
-    let size = meters.first().map_or(0.0, |m| m.size);
-    let (name_height, value_height) = (w::one_line(ui, "0", w::SMALL, t.ink, 99.0).size().y, w::one_line(ui, "0", w::BIG_FIGURE.sized(size), t.ink, 99.0).size().y);
-    let chart_top = 16.0 + name_height + 2.0 + value_height + 8.0;
-    let area = w::block(ui, chart_top + chart::HEIGHT + 10.0 + name_height + 18.0);
-    for (i, meter) in meters.iter().enumerate() {
-        let panel = Rect::from_min_size(pos2(area.left() + i as f32 * (width + GAP), area.top()), vec2(width, area.height()));
-        ui.painter().rect_filled(panel, 10.0, t.surface);
-        let (left, inner) = (panel.left() + 20.0, width - 40.0);
-        let name = w::one_line(ui, meter.name, w::SMALL, t.muted, inner);
-        w::put(ui, Align2::LEFT_TOP, pos2(left, panel.top() + 16.0), name);
-        let value = w::one_line(ui, meter.value, w::BIG_FIGURE.sized(size), t.ink, inner);
-        w::put(ui, Align2::LEFT_TOP, pos2(left, panel.top() + 18.0 + name_height), value);
-        let chart = Rect::from_min_size(pos2(left, panel.top() + chart_top), vec2(inner, chart::HEIGHT));
-        let pointed = meter.history.show(ui, chart, meter.format);
-        let detail = w::one_line(ui, pointed.as_deref().unwrap_or(meter.detail), w::SMALL, t.muted, inner);
-        w::put(ui, Align2::LEFT_TOP, pos2(left, chart.bottom() + 10.0), detail);
-    }
+    const SIDE: f32 = 20.0;
+    let (name_height, value_height) = (w::one_line(ui, "0", w::SMALL, Color32::WHITE, 99.0).size().y, w::one_line(ui, "0", w::BIG_FIGURE, Color32::WHITE, 99.0).size().y);
+    let chart_top = 16.0 + name_height + 1.0 + value_height + 10.0;
+    let area = w::block(ui, chart_top + chart::HEIGHT + 10.0 + name_height + 16.0);
+    w::board(ui, area, "meters", |ui| {
+        let t = theme::theme(ui);
+        let width = area.width() / meters.len() as f32;
+        for (i, meter) in meters.iter().enumerate() {
+            let left = area.left() + i as f32 * width;
+            if i > 0 {
+                let line = Rect::from_min_size(pos2(left, area.top() + 1.0), vec2(1.0, area.height() - 2.0));
+                ui.painter().rect_filled(line, 0.0, t.edge);
+            }
+            let (left, inner) = (left + SIDE, width - SIDE * 2.0);
+            let name = w::one_line(ui, meter.name, w::SMALL, t.muted, inner);
+            w::put(ui, Align2::LEFT_TOP, pos2(left, area.top() + 16.0), name);
+            let value = w::one_line(ui, meter.value, w::BIG_FIGURE, t.ink, inner);
+            w::put(ui, Align2::LEFT_TOP, pos2(left, area.top() + 17.0 + name_height), value);
+            let chart = Rect::from_min_size(pos2(left, area.top() + chart_top), vec2(inner, chart::HEIGHT));
+            let pointed = meter.history.show(ui, chart, meter.format);
+            let detail = w::one_line(ui, pointed.as_deref().unwrap_or(meter.detail), w::SMALL, t.muted, inner);
+            w::put(ui, Align2::LEFT_TOP, pos2(left, chart.bottom() + 10.0), detail);
+        }
+    });
 }

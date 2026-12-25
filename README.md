@@ -4,7 +4,7 @@ A small tune-up app for Windows. It shows what is slowing your PC down and what 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/overview-dark.png">
-  <img alt="The Overview page: 45.5 GB can be freed, with a map of the drive and live memory and processor charts" src="docs/overview-light.png">
+  <img alt="The Overview page: 45.5 GB can be freed. The drive is half a ring made of dots, with what can be cleared in lime and a dust bunny on top" src="docs/overview-light.png">
 </picture>
 
 ## Download
@@ -17,10 +17,11 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 
 | Page | |
 |---|---|
-| **Overview** | How much space you can get back, live memory and processor use, and what is worth a look |
+| **Overview** | Your drive as a ring of dots, how much space you can get back, memory and processor use, and what else is worth a look. The dust bunny can be picked up and thrown |
 | **Cleanup** | Temporary files, crash dumps, shader caches, developer caches, the Recycle Bin, and the caches of browsers and apps such as Discord, Steam, Spotify, Teams and VS Code |
 | **Large files** | The 100 biggest files on your drives. It only lists them and never deletes |
 | **Drive care** | Optimizes the drive, removes replaced Windows updates, and turns off hibernation to get its space back |
+| **Uninstall apps** | Runs an app's own uninstaller, then finds what it left behind: folders, settings, shortcuts, registry entries, services, scheduled tasks and firewall rules. You choose what goes |
 | **Startup apps** | Switches apps on or off at startup, including those from the Microsoft Store, using the same setting as Task Manager |
 | **Running apps** | Memory and processor use per app. Slow one down so everything else goes first, or ask it to close |
 | **Network** | Live speed and ping, a list of proxies you can test and switch, DNS servers with a speed test |
@@ -28,7 +29,7 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/cleanup-dark.png">
-  <img alt="The Cleanup page, with sizes next to each kind of file" src="docs/cleanup-light.png">
+  <img alt="The Cleanup page, with sizes next to each kind of file and a row of dots for how much is selected" src="docs/cleanup-light.png">
 </picture>
 
 <picture>
@@ -36,9 +37,16 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
   <img alt="The Running apps page, with memory and processor use, and buttons to slow down or close each app" src="docs/running-light.png">
 </picture>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/uninstall-dark.png">
+  <img alt="The Uninstall apps page, with the maker, version, date and size of each app" src="docs/uninstall-light.png">
+</picture>
+
 ## How it stays safe
 
-- Nothing is deleted until you confirm a list of what will go. Deleted files do not go to the Recycle Bin.
+- Nothing is deleted until you confirm a list of what will go. What Cleanup deletes does not go to the Recycle Bin.
+- What an uninstalled app left behind only counts when it points into the app's own folder or is named exactly like the app. Anything doubtful is not ticked, and nothing that another installed app uses is offered.
+- Leftovers go to the Recycle Bin and registry entries are saved to a file first, unless you switch that off.
 - Temporary files are only removed after 7 days without use. Files in use are skipped.
 - It never follows links to other folders, and refuses to empty Windows, Documents, Desktop, Downloads and similar folders, even if a setting points there.
 - The cache of a browser or app is left alone while it is open. Sign-ins, messages and settings are kept in other folders, which are never touched.
@@ -47,7 +55,7 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 - Proxies and DNS servers are tested before they are switched on, because a dead one stops websites from loading.
 - It runs without administrator rights and asks only when a change needs them.
 
-It has no registry cleaner and no "RAM booster". Those don't make a PC faster.
+It has no general registry cleaner and no "RAM booster". Those don't make a PC faster. Registry entries are only removed together with the app they belonged to.
 
 ## What it sends
 
@@ -70,11 +78,13 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Test    # runs the checks
 
 The first build takes a few minutes because it also compiles the libraries. If the linker says it can't open a file, move the project to a folder with a shorter path.
 
-The checks work on dummy files and a made-up registry key and network connection. They need internet access, and a few read your real settings and write the same value back.
+The checks work on dummy files and made-up registry keys and a made-up network connection. They need internet access, and a few read your real settings and write the same value back.
 
 | File | |
 |---|---|
 | `src/cleaner.rs` | What can be cleaned, and the rules that protect everything else |
+| `src/apps.rs` | The installed apps, and running their uninstallers |
+| `src/leftovers.rs`, `src/remove.rs` | What an app leaves behind, what may never be removed, and removing the rest |
 | `src/startup.rs` | Startup apps |
 | `src/system.rs` | Memory, processor, disk and running apps |
 | `src/care.rs` | Drive optimization, replaced updates and hibernation |

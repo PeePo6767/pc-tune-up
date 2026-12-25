@@ -293,7 +293,7 @@ pub fn is_safe_root(root: &Path) -> bool {
 }
 
 /// The path as written and as Windows resolves it, in lower case and without a slash at the end.
-fn forms(path: &Path) -> Vec<String> {
+pub(crate) fn forms(path: &Path) -> Vec<String> {
     let tidy = |p: PathBuf| {
         let text = p.to_string_lossy().to_lowercase();
         let text = text.strip_prefix(r"\\?\unc\").map(|rest| format!(r"\\{rest}")).unwrap_or(text);
@@ -321,7 +321,7 @@ fn personal_folders() -> Vec<String> {
     ids.iter().filter_map(win::known_folder).chain(usual).flat_map(|p| forms(&p)).collect()
 }
 
-fn is_link(info: &fs::Metadata) -> bool {
+pub(crate) fn is_link(info: &fs::Metadata) -> bool {
     const REPARSE_POINT: u32 = 0x400;
     info.file_attributes() & REPARSE_POINT != 0
 }
@@ -369,7 +369,7 @@ fn walk(dir: &Path, before: Option<u64>, delete: bool, result: &mut CleanResult)
     empty
 }
 
-fn remove_file(path: &Path, info: &fs::Metadata) -> bool {
+pub(crate) fn remove_file(path: &Path, info: &fs::Metadata) -> bool {
     let mut rights = info.permissions();
     if rights.readonly() {
         #[allow(clippy::permissions_set_readonly_false)] // on Windows this only clears the read-only mark

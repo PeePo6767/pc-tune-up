@@ -18,6 +18,7 @@ pub enum Page {
     Cleanup,
     Large,
     Care,
+    Uninstall,
     Startup,
     Running,
     Network,
@@ -45,15 +46,15 @@ pub struct Headline {
 
 pub fn summarize(findings: usize, junk: u64, shaders: u64) -> Headline {
     if junk + shaders >= GB {
+        let whole = |bytes| format::size(bytes).replace(' ', "\u{a0}"); // never "96.6" on one line and "GB" on the next
         let mut parts = Vec::new();
         if shaders >= GB / 10 {
-            parts.push(format!("{} is graphics shader cache, which games rebuild.", format::size(shaders)));
+            parts.push(format!("{} is graphics shader cache, which games rebuild.", whole(shaders)));
         }
         if junk >= GB / 10 {
-            parts.push(format!("{} is temporary files and caches.", format::size(junk)));
+            parts.push(format!("{} is temporary files and caches.", whole(junk)));
         }
-        let total = format::size(junk + shaders).replace(' ', "\u{a0}"); // never "96.6" on one line and "GB" on the next
-        return Headline { title: format!("You can free up {total}"), detail: parts.join(" "), offers_cleanup: true };
+        return Headline { title: format!("You can free up {}", whole(junk + shaders)), detail: parts.join(" "), offers_cleanup: true };
     }
     let (title, detail) = match findings {
         0 => ("This PC is in good shape".into(), "There is enough free memory and disk space, and few apps start with Windows."),

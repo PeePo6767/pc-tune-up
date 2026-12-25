@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, FILETIME, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, SYSTEMTIME, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, FILETIME, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, SYSTEMTIME, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::Storage::FileSystem::{FileTimeToLocalFileTime, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
@@ -76,6 +76,15 @@ pub fn short_date(filetime: u64) -> String {
     // SAFETY: every pointer is to a local that outlives the call.
     let known = unsafe { FileTimeToLocalFileTime(&utc, &mut local).is_ok() && FileTimeToSystemTime(&local, &mut parts).is_ok() };
     if known { date_text(&parts) } else { String::new() }
+}
+
+/// Year, month and day in one number, such as 20261224.
+pub fn date_number(filetime: u64) -> Option<u32> {
+    let utc = FILETIME { dwLowDateTime: filetime as u32, dwHighDateTime: (filetime >> 32) as u32 };
+    let mut parts = SYSTEMTIME::default();
+    // SAFETY: both pointers are to locals that outlive the call.
+    unsafe { FileTimeToSystemTime(&utc, &mut parts) }.ok()?;
+    Some(u32::from(parts.wYear) * 10_000 + u32::from(parts.wMonth) * 100 + u32::from(parts.wDay))
 }
 
 /// The same for a date in parts. Empty when there is no such day.
@@ -176,6 +185,11 @@ pub fn open(file: &str, arguments: &str) -> Result<(), String> {
     start(PCWSTR::null(), file, arguments).map(|_| ())
 }
 
+/// The same, for a program whose end matters.
+pub fn start_program(file: &str, arguments: &str) -> Result<Started, String> {
+    start(PCWSTR::null(), file, arguments)
+}
+
 /// Starts this app again with administrator rights. Windows asks the user first.
 pub fn start_as_admin(arguments: &str) -> Result<Started, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -188,10 +202,15 @@ pub fn as_admin(flag: &str, arguments: &[String], here: fn(&[String]) -> i32) ->
     if is_elevated() {
         return Ok(Some(here(arguments)));
     }
-    Ok(match start_as_admin(&format!("{flag} {}", arguments.join(" ")))? {
+    Ok(match start_as_admin(&format!("{flag} {}", arguments.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" ")))? {
         Started::Refused => None,
         Started::Yes(process) => Some(process.map_or(-1, |p| wait(&p) as i32)),
     })
+}
+
+/// Arguments must not contain quotes or end in a backslash when they have spaces.
+fn quoted(argument: &str) -> String {
+    if argument.contains(' ') { format!("\"{argument}\"") } else { argument.to_owned() }
 }
 
 /// Runs a tool that comes with Windows, without a window. Returns its exit code, or None if it could not run.
@@ -199,6 +218,12 @@ pub fn run_tool(name: &str, arguments: &[String]) -> Option<i32> {
     const NO_WINDOW: u32 = 0x0800_0000;
     let tool = known_folder(&FOLDERID_System)?.join(name);
     Command::new(tool).args(arguments).creation_flags(NO_WINDOW).output().ok()?.status.code()
+}
+
+/// Whether the program ends within the given time.
+pub fn ends_within(process: &Owned, milliseconds: u32) -> bool {
+    // SAFETY: the handle is open for as long as `process` lives.
+    unsafe { WaitForSingleObject(process.0, milliseconds) == WAIT_OBJECT_0 }
 }
 
 /// Waits for a program to end and returns its exit code.

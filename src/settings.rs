@@ -18,6 +18,8 @@ pub struct PowerPlan {
     pub id: GUID,
     pub name: String,
     pub detail: &'static str,
+    /// How hard the plan pushes the PC, from 0 to 1. Only for the picture next to it.
+    pub push: f32,
     pub active: bool,
 }
 
@@ -37,18 +39,19 @@ pub fn power_plans() -> Vec<PowerPlan> {
             break;
         }
         let name = plan_name(&id);
-        let detail = match id {
-            BALANCED => "Full speed when you need it, less heat and power when you don't. Right for most PCs.",
-            HIGH => "Keeps the processor ready at higher speed. Uses more power.",
-            SAVER => "Slows the PC to save energy. Avoid this if the PC feels sluggish.",
+        let (detail, push) = match id {
+            BALANCED => ("Full speed when you need it, less heat and power when you don't. Right for most PCs.", 0.5),
+            HIGH => ("Keeps the processor ready at higher speed. Uses more power.", 0.8),
+            SAVER => ("Slows the PC to save energy. Avoid this if the PC feels sluggish.", 0.2),
             // Ultimate Performance is usually a copy with its own id, so go by the name too.
             _ if id == ULTIMATE || name.to_lowercase().starts_with("ultimate") => {
-                "Never lets hardware slow down. Runs hotter, and rarely feels faster than High performance."
+                ("Never lets hardware slow down. Runs hotter, and rarely feels faster than High performance.", 1.0)
             }
-            _ => "Custom plan.",
+            _ => ("Custom plan.", 0.5),
         };
-        plans.push(PowerPlan { id, name, detail, active: active == Some(id) });
+        plans.push(PowerPlan { id, name, detail, push, active: active == Some(id) });
     }
+    plans.sort_by(|a, b| a.push.total_cmp(&b.push)); // from slow to fast
     plans
 }
 

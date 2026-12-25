@@ -7,7 +7,7 @@ use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use egui::{IconData, ViewportBuilder};
 use pc_tune_up::services::Services;
 use pc_tune_up::ui::App;
-use pc_tune_up::{care, network, win};
+use pc_tune_up::{care, network, remove, win};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 fn main() {
@@ -15,6 +15,7 @@ fn main() {
     // The app starts itself with administrator rights for one change at a time, then exits.
     match arguments.first().map(String::as_str) {
         Some(network::SET_DNS) => std::process::exit(network::set_dns_from_arguments(&arguments[1..])),
+        Some(remove::REMOVE) => std::process::exit(remove::run_from_arguments(&arguments[1..])),
         Some(care::CARE) => std::process::exit(care::run_from_arguments(&arguments[1..])),
         _ => {}
     }

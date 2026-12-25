@@ -73,6 +73,18 @@ impl TestKey {
     }
 }
 
+/// Adds a made-up app to the list in `key`. Its uninstaller only takes it off that list again.
+pub fn install(sandbox: &Sandbox, key: &TestKey, name: &str, publisher: &str, folder: Option<&str>) {
+    let entry = key.create(&format!(r"Microsoft\Windows\CurrentVersion\Uninstall\{name}"));
+    entry.set_value("DisplayName", &name).unwrap();
+    entry.set_value("Publisher", &publisher).unwrap();
+    entry.set_value("UninstallString", &format!(r#"reg.exe delete "HKCU\{}\Microsoft\Windows\CurrentVersion\Uninstall\{name}" /f"#, key.0)).unwrap();
+    if let Some(folder) = folder {
+        sandbox.file(&format!(r"{folder}\{name}.exe"), 1000, 0);
+        entry.set_value("InstallLocation", &sandbox.path(folder).to_str().unwrap()).unwrap();
+    }
+}
+
 impl Drop for TestKey {
     fn drop(&mut self) {
         let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&self.0);

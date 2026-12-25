@@ -1,15 +1,17 @@
-//! The last two minutes of one measurement. Point at it to read an earlier value.
+//! The last two minutes of one measurement, as columns of dots. Point at it to read an earlier value.
 
 use std::collections::VecDeque;
 
-use egui::epaint::{Mesh, PathStroke};
-use egui::{Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Rect, Sense, Ui, pos2};
 
+use super::dots::Dots;
 use super::theme::theme;
 
 const CAPACITY: usize = 60;
 const SECONDS_PER_SAMPLE: usize = 2;
 pub const HEIGHT: f32 = 48.0;
+/// Distance between two dots.
+const PITCH: f32 = 4.0;
 
 pub struct History {
     samples: VecDeque<Option<f64>>,
@@ -36,65 +38,41 @@ impl History {
         }
     }
 
-    /// Draws the chart. Returns the text for the value under the pointer, if there is one.
+    /// Draws the newest samples that fit, one column each. Returns the text for the value under the pointer, if there is one.
     pub fn show(&self, ui: &mut Ui, area: Rect, format: impl Fn(f64) -> String) -> Option<String> {
         let t = theme(ui);
         let id = ui.next_auto_id();
         ui.skip_ahead_auto_ids(1);
         let pointer = ui.interact(area, id, Sense::hover()).hover_pos();
-        let painter = ui.painter().with_clip_rect(area.expand(2.0));
-        let floor = area.bottom() - 1.0;
-        painter.rect_filled(Rect::from_min_size(pos2(area.left(), floor), vec2(area.width(), 1.0)), 0.0, t.data_soft);
-
+        let columns = ((area.width() / PITCH) as usize).min(CAPACITY);
+        let rows = (area.height() / PITCH) as usize;
         let count = self.samples.len();
-        if count == 0 {
-            return None;
-        }
-        let largest = self.samples.iter().flatten().copied().fold(0.0, f64::max);
+        let largest = self.samples.iter().rev().take(columns).flatten().copied().fold(0.0, f64::max);
         let top = self.top.unwrap_or(self.smallest_top.max(largest * 1.15));
-        // The line fills the width soon after the app opens, then squeezes up until two minutes fit.
-        let step = (area.width() - 4.0) / (count - 1).max(5) as f32;
-        let right = area.right() - 4.0;
-        let at = |index: usize, value: f64| -> Pos2 {
-            pos2(right - (count - 1 - index) as f32 * step, floor - (value / top).min(1.0) as f32 * (area.height() - 6.0))
-        };
 
-        let mut run: Vec<Pos2> = Vec::new();
-        for index in 0..=count {
-            if let Some(Some(value)) = self.samples.get(index) {
-                run.push(at(index, *value));
-                continue;
+        // Counted back from the newest sample, which is at the right.
+        let ago = pointer.map(|p| ((area.right() - p.x) / PITCH) as usize).filter(|ago| *ago < count.min(columns));
+        let mut dots = Dots::new(ui, columns * rows / 2);
+        for column in 0..columns {
+            let sample = count.checked_sub(column + 1).and_then(|i| self.samples[i]);
+            // Anything above zero shows at least one dot.
+            let filled = sample.map_or(0, |v| ((v / top).min(1.0) * rows as f64).ceil() as usize);
+            let x = area.right() - (column as f32 + 0.5) * PITCH;
+            let strong = ago.is_none_or(|ago| ago == column);
+            for row in 0..filled.max(1) {
+                let color = match () {
+                    _ if filled == 0 => t.data_soft,
+                    _ if !strong => t.edge,
+                    // The newest one stands out, and so does the outline of the rest.
+                    _ if row + 1 == filled || column == 0 || ago.is_some() => t.data,
+                    _ => t.data.gamma_multiply(0.4),
+                };
+                dots.add(pos2(x, area.bottom() - (row as f32 + 0.5) * PITCH), 1.45, color);
             }
-            if run.len() > 1 {
-                let mut area = Mesh::default();
-                for (i, p) in run.iter().enumerate() {
-                    area.colored_vertex(*p, t.data_soft);
-                    area.colored_vertex(pos2(p.x, floor), t.data_soft);
-                    if i > 0 {
-                        let n = i as u32 * 2;
-                        area.add_triangle(n - 2, n - 1, n);
-                        area.add_triangle(n - 1, n, n + 1);
-                    }
-                }
-                painter.add(Shape::mesh(area));
-                painter.line(std::mem::take(&mut run), PathStroke::new(2.0, t.data));
-            }
-            run.clear();
         }
-
-        // Counted back from the newest sample.
-        let ago = pointer.map(|p| (((right - p.x) / step).round().max(0.0) as usize).min(count - 1));
-        let marked = count - 1 - ago.unwrap_or(0);
-        if let Some(value) = self.samples[marked] {
-            let p = at(marked, value);
-            if ago.is_some() {
-                let line = Rect::from_min_size(pos2(p.x.round(), area.top()), vec2(1.0, area.height() - 1.0));
-                painter.rect_filled(line, 0.0, t.edge);
-            }
-            painter.circle(p, 5.0, t.data, Stroke::new(2.0, t.surface));
-        }
+        dots.show(ui.painter());
         ago.map(|ago| {
-            let value = self.samples[marked].map_or("No answer".into(), format);
+            let value = self.samples[count - 1 - ago].map_or("No answer".into(), format);
             let when = if ago == 0 { "now".into() } else { format!("{} seconds ago", ago * SECONDS_PER_SAMPLE) };
             format!("{value}, {when}")
         })

@@ -96,10 +96,9 @@ impl App {
                     let text = stack.show(ui, area.left() + 44.0, middle);
                     ui.interact(text, ui.scope_id().with(("command", i)), egui::Sense::hover()).on_hover_text(&entry.command);
                     let value = match memory_of(entry, &self.apps) {
-                        0 => "Not running".into(),
-                        bytes => format::size(bytes),
+                        0 => w::one_line(ui, "Not running", w::SMALL, t.muted, MEMORY),
+                        bytes => w::one_line(ui, &format::size(bytes), w::FIGURE, t.ink, MEMORY),
                     };
-                    let value = w::one_line(ui, &value, w::FIGURE, t.ink, MEMORY);
                     w::put(ui, Align2::RIGHT_CENTER, pos2(area.right() - STATE, middle), value);
                     let flips = ui.push_id(("entry", i), |ui| w::switch(ui, area.right(), middle, entry.enabled, !locked, &entry.name)).inner;
                     if flips {

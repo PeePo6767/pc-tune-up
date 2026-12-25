@@ -1,11 +1,12 @@
 //! Bigger jobs for the drive Windows is on.
 
-use egui::Ui;
+use egui::{Align2, Rect, Ui, pos2, vec2};
 
 use super::theme::theme;
 use super::{App, widgets as w};
 use crate::care::{DriveCare, Job};
 use crate::format;
+use crate::system::Vitals;
 
 #[derive(Default)]
 pub struct Care {
@@ -99,6 +100,10 @@ impl App {
             w::status(ui, &self.care.status, w::STRONG, t.ink, 14.0, 0.0);
             ui.add_space(20.0);
             let Some(drive) = &drive else { return };
+            if let Some(v) = self.vitals.as_ref().filter(|v| v.disk_total > 0) {
+                show_space(ui, v, drive);
+                ui.add_space(16.0);
+            }
             let busy = self.care.busy;
             let action = |job: Job, text: &'static str| w::Button::new(if busy == Some(job) { "Working..." } else { text }).enabled(busy.is_none());
             w::list(ui, |ui| {
@@ -109,12 +114,12 @@ impl App {
                     None => "Does what suits the drive. Can take a while.",
                 };
                 let detail = format!("{detail} Windows also does this by itself now and then.{last}");
-                if w::action_row(ui, true, &format!("Optimize drive {}", drive.drive), &detail, action(Job::Optimize, "Optimize now")) {
+                if w::action_row(ui, true, "\u{EDA2}", &format!("Optimize drive {}", drive.drive), &detail, action(Job::Optimize, "Optimize now")) {
                     chosen = Some(Job::Optimize);
                 }
 
                 let detail = "Windows keeps the old version of files that an update replaced for a month or more. This removes them now, and often frees a few GB.";
-                if w::action_row(ui, false, "Replaced Windows updates", detail, action(Job::RemoveOldUpdates, "Remove them")) {
+                if w::action_row(ui, false, "\u{E777}", "Replaced Windows updates", detail, action(Job::RemoveOldUpdates, "Remove them")) {
                     chosen = Some(Job::RemoveOldUpdates);
                 }
 
@@ -128,14 +133,14 @@ impl App {
                     } else {
                         "Turn on for Hibernate and a faster start after Shut down. It takes a few GB of the drive, depending on how much memory the PC has.".into()
                     };
-                    if w::switch_row(ui, false, "Hibernation", &detail, on, busy.is_none()) {
+                    if w::switch_row(ui, false, "\u{E708}", "Hibernation", &detail, on, busy.is_none()) {
                         chosen = Some(if on { Job::HibernationOff } else { Job::HibernationOn });
                     }
                 }
 
                 if drive.old_windows {
                     let detail = "The version from before the last upgrade is still here, and is often larger than 10 GB. Remove it in Windows settings once everything works.";
-                    open_storage = w::action_row(ui, false, "Previous Windows version", detail, w::Button::new("Open Storage settings"));
+                    open_storage = w::action_row(ui, false, "\u{E81C}", "Previous Windows version", detail, w::Button::new("Open Storage settings"));
                 }
             });
             ui.add_space(24.0);
@@ -147,4 +152,34 @@ impl App {
             self.open("ms-settings:storagesense", "");
         }
     }
+}
+
+/// The drive as rows of dots. Lime is what turning hibernation off gives back.
+fn show_space(ui: &mut Ui, v: &Vitals, drive: &DriveCare) {
+    let area = w::block(ui, 118.0);
+    w::board(ui, area, "space", |ui| {
+        let t = theme(ui);
+        let inner = area.shrink2(vec2(20.0, 16.0));
+        let free = w::one_line(ui, &format!("{} free on {}", format::size(v.disk_free), v.disk_name), w::TOTAL, t.ink, inner.width() * 0.6);
+        let free = w::put(ui, Align2::LEFT_TOP, inner.min, free);
+        let kind = match drive.solid_state {
+            Some(true) => "Solid-state drive",
+            Some(false) => "Hard disk",
+            None => "Drive",
+        };
+        let kind = w::one_line(ui, &format!("{kind}, {}", format::size(v.disk_total)), w::SMALL, t.muted, inner.width() * 0.4);
+        w::put(ui, Align2::RIGHT_CENTER, pos2(inner.right(), free.rect.center().y), kind);
+
+        let used = v.disk_total.saturating_sub(v.disk_free);
+        let sleeps = drive.hibernation.min(used);
+        let share = |bytes: u64| (bytes as f64 / v.disk_total as f64) as f32;
+        let turn = share(used - sleeps);
+        let gauge = Rect::from_min_size(pos2(inner.left(), free.rect.bottom() + 10.0), vec2(inner.width(), 20.0));
+        w::dots(ui, gauge, &[(0.0, turn, t.data), (turn, share(used), t.accent)]);
+        let mut key = vec![(t.data, format!("{} in use", format::size(used - sleeps)))];
+        if sleeps > 0 {
+            key.push((t.accent, format!("{} for hibernation", format::size(sleeps))));
+        }
+        w::key(ui, pos2(inner.left(), inner.bottom() - 7.0), inner.width(), &key);
+    });
 }

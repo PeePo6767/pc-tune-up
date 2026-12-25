@@ -446,9 +446,9 @@ impl App {
         ui.add_space(20.0);
         let all = "All apps together";
         show_meters(ui, &[
-            Meter { name: "Downloading", value: &n.down_now, size: 28.0, history: &n.down, format: format::speed, detail: all },
-            Meter { name: "Uploading", value: &n.up_now, size: 28.0, history: &n.up, format: format::speed, detail: all },
-            Meter { name: "Ping", value: &n.ping_now, size: 28.0, history: &n.ping, format: |ms| format!("{ms:.0} ms"), detail: &n.ping_detail },
+            Meter { name: "Downloading", value: &n.down_now, history: &n.down, format: format::speed, detail: all },
+            Meter { name: "Uploading", value: &n.up_now, history: &n.up, format: format::speed, detail: all },
+            Meter { name: "Ping", value: &n.ping_now, history: &n.ping, format: |ms| format!("{ms:.0} ms"), detail: &n.ping_detail },
         ]);
     }
 
@@ -506,10 +506,10 @@ impl App {
             }
             if let Some(state) = &n.state {
                 let detail = "Windows default. Used by some work and school networks.";
-                if w::switch_row(ui, false, "Detect proxy settings automatically", detail, state.auto_detect, true) {
+                if w::switch_row(ui, false, "", "Detect proxy settings automatically", detail, state.auto_detect, true) {
                     action = Some(Do::Detect(!state.auto_detect));
                 }
-                if !state.script_url.is_empty() && w::switch_row(ui, false, "Use the setup script", &state.script_url, state.script_on, true) {
+                if !state.script_url.is_empty() && w::switch_row(ui, false, "", "Use the setup script", &state.script_url, state.script_on, true) {
                     action = Some(Do::Script(!state.script_on));
                 }
             }
@@ -574,13 +574,13 @@ impl App {
         w::status(ui, &self.network.fix_status, w::STRONG, t.ink, 0.0, 12.0);
         let (mut clear, mut open) = (false, None);
         w::list(ui, |ui| {
-            clear = w::action_row(ui, true, "One website won't load", "Clears saved website addresses so Windows looks them up again.", w::Button::new("Clear DNS cache"));
+            clear = w::action_row(ui, true, "\u{E774}", "One website won't load", "Clears saved website addresses so Windows looks them up again.", w::Button::new("Clear DNS cache"));
             let sharing = "Windows can send updates to other PCs from yours. Turn that off in Windows settings.";
-            if w::action_row(ui, false, "Uploads slow everything down", sharing, w::Button::new("Open update sharing")) {
+            if w::action_row(ui, false, "\u{E78B}", "Uploads slow everything down", sharing, w::Button::new("Open update sharing")) {
                 open = Some("ms-settings:delivery-optimization");
             }
             let reset = "Network reset, under Advanced network settings, reinstalls your adapters. You will need your Wi-Fi password afterwards.";
-            if w::action_row(ui, false, "Nothing else helped", reset, w::Button::new("Open network settings")) {
+            if w::action_row(ui, false, "\u{E90F}", "Nothing else helped", reset, w::Button::new("Open network settings")) {
                 open = Some("ms-settings:network-status");
             }
         });

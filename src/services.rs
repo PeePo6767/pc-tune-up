@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::apps::Places;
 use crate::care::{self, DriveCare, Job};
 use crate::cleaner::{self, CleanResult, CleanTarget};
 use crate::hardware::Hardware;
@@ -43,6 +44,8 @@ pub struct Services {
     pub scan: fn(&CleanTarget) -> CleanResult,
     pub switches: Switches,
     pub check: fn() -> Checkup,
+    /// Where the Uninstall page looks for apps and for what they leave behind.
+    pub places: Places,
     /// Does one of the bigger jobs. False when the user said no to the Windows prompt.
     pub care: fn(Job) -> Result<bool, String>,
 }
@@ -62,6 +65,7 @@ impl Services {
             scan: cleaner::scan,
             switches: Switches::default(),
             check: Checkup::read,
+            places: Places::real(),
             care: care::run,
         }
     }
