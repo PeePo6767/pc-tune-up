@@ -2,8 +2,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::care::{self, DriveCare, Job};
 use crate::cleaner::{self, CleanResult, CleanTarget};
+use crate::hardware::Hardware;
 use crate::proxy::{ProxyStore, WindowsProxy};
+use crate::settings::{self, Switches};
 use crate::startup::StartupManager;
 use crate::system::{CpuMeter, ProcessMonitor, RunningApp, Vitals};
 
@@ -15,6 +18,21 @@ pub struct Reading {
     pub apps: Vec<RunningApp>,
 }
 
+/// Things that hardly ever change, so they are looked up when a page needs them.
+#[derive(Clone, Default, Debug)]
+pub struct Checkup {
+    pub drive: DriveCare,
+    pub hardware: Hardware,
+    /// The power saver plan is on.
+    pub saving_power: bool,
+}
+
+impl Checkup {
+    pub fn read() -> Self {
+        Self { drive: DriveCare::read(), hardware: Hardware::read(), saving_power: settings::is_saving_power() }
+    }
+}
+
 #[derive(Clone)]
 pub struct Services {
     pub startup: StartupManager,
@@ -23,6 +41,10 @@ pub struct Services {
     pub read: Arc<dyn Fn() -> Reading + Send + Sync>,
     pub clean_targets: Vec<CleanTarget>,
     pub scan: fn(&CleanTarget) -> CleanResult,
+    pub switches: Switches,
+    pub check: fn() -> Checkup,
+    /// Does one of the bigger jobs. False when the user said no to the Windows prompt.
+    pub care: fn(Job) -> Result<bool, String>,
 }
 
 impl Services {
@@ -38,6 +60,9 @@ impl Services {
             }),
             clean_targets: cleaner::build_targets(),
             scan: cleaner::scan,
+            switches: Switches::default(),
+            check: Checkup::read,
+            care: care::run,
         }
     }
 }

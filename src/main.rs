@@ -7,14 +7,16 @@ use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use egui::{IconData, ViewportBuilder};
 use pc_tune_up::services::Services;
 use pc_tune_up::ui::App;
-use pc_tune_up::{network, win};
+use pc_tune_up::{care, network, win};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    // The app starts itself with administrator rights for this one change, then exits.
-    if arguments.first().is_some_and(|a| a == network::SET_DNS) {
-        std::process::exit(network::set_dns_from_arguments(&arguments[1..]));
+    // The app starts itself with administrator rights for one change at a time, then exits.
+    match arguments.first().map(String::as_str) {
+        Some(network::SET_DNS) => std::process::exit(network::set_dns_from_arguments(&arguments[1..])),
+        Some(care::CARE) => std::process::exit(care::run_from_arguments(&arguments[1..])),
+        _ => {}
     }
     std::panic::set_hook(Box::new(|problem| {
         win::message_box(&format!("Something went wrong, so PC Tune-Up has to close.\n\n{problem}"));

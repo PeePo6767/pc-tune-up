@@ -4,6 +4,7 @@ use egui::{Align2, Rect, Ui, pos2};
 
 use super::theme::theme;
 use super::{App, WINDOWS_SYMBOL, widgets as w};
+use crate::advisor::Page;
 use crate::cleaner::{self, CleanResult, CleanTarget};
 use crate::format;
 
@@ -41,6 +42,8 @@ impl CleanRow {
             "reports" => "\u{EBE8}",
             "dev" => "\u{E943}",
             "shaders" => "\u{E7FC}",
+            "drivers" => "\u{E950}",
+            "ms-teams" => "\u{E716}",
             "bin" => "\u{E74D}",
             _ => WINDOWS_SYMBOL,
         }
@@ -172,7 +175,7 @@ impl App {
         const FOOT: f32 = 84.0;
         let rest = ui.available_rect_before_wrap();
         let (list, foot) = rest.split_top_bottom_at_y(rest.bottom() - FOOT);
-        let mut open_storage = false;
+        let mut open_care = false;
         w::inside(ui, list, "list", |ui| {
             w::scroll(ui, "cleanup", |ui| {
                 let rows = &mut self.cleanup.rows;
@@ -197,13 +200,12 @@ impl App {
                 let whole = Rect::from_x_y_ranges(ui.max_rect().x_range(), before..=ui.cursor().top());
                 self.cleanup.under_pointer = ui.rect_contains_pointer(whole);
                 ui.add_space(16.0);
-                let note = "Old Windows Update files are best removed by Windows itself, under Temporary files in Storage settings.";
-                open_storage = w::footnote(ui, note, "Open Storage settings");
+                open_care = w::footnote(ui, "Old files from Windows updates are on the Drive care page, because Windows has to remove those itself.", "Open Drive care");
                 ui.add_space(8.0);
             });
         });
-        if open_storage {
-            self.open("ms-settings:storagesense", "");
+        if open_care {
+            self.go(Page::Care);
         }
 
         let idle = self.cleanup.work == Work::Idle;

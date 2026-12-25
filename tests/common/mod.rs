@@ -64,6 +64,10 @@ impl TestKey {
         run.set_value(name, &command).unwrap();
     }
 
+    pub fn create(&self, name: &str) -> RegKey {
+        RegKey::predef(HKEY_CURRENT_USER).create_subkey(format!(r"{}\{name}", self.0)).unwrap().0
+    }
+
     pub fn open(&self, name: &str) -> RegKey {
         RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!(r"{}\{name}", self.0)).unwrap()
     }

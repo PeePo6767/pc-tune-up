@@ -1,14 +1,15 @@
 //! Turns startup apps on and off with the same per-entry flag Task Manager uses.
 //! The entry itself is never deleted, so every change can be reversed here or in Task Manager.
+//! Apps from the Microsoft Store keep their flag somewhere else, but it works the same way.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile, STGM_READ};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::UI::Shell::{FOLDERID_CommonStartup, FOLDERID_Startup, FOLDERID_System, FOLDERID_Windows, IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{FOLDERID_CommonStartup, FOLDERID_Startup, FOLDERID_System, FOLDERID_Windows, IShellLinkW, SHLoadIndirectString, ShellLink};
 use windows::core::{HSTRING, Interface};
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_BINARY, REG_EXPAND_SZ, REG_SZ};
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_BINARY, REG_EXPAND_SZ, REG_SZ};
 use winreg::types::FromRegValue;
 use winreg::{HKEY, RegKey, RegValue};
 
@@ -25,28 +26,50 @@ pub struct StartupEntry {
     pub publisher: Option<String>,
     pub for_all_users: bool,
     pub enabled: bool,
-    /// The key under StartupApproved that holds the on/off flag.
-    approved: &'static str,
+    flag: Flag,
     /// The process this entry ends up starting, without ".exe".
     pub process: Option<String>,
+}
+
+/// Where the on/off flag of an entry is kept.
+#[derive(Clone, Debug)]
+enum Flag {
+    /// The key under StartupApproved.
+    Approved(&'static str),
+    /// The key of a Store app's startup task.
+    Store(String),
+}
+
+/// What the flag of a Store app can say.
+mod state {
+    pub const OFF: u32 = 1;
+    pub const ON: u32 = 2;
+    pub const FORCED_OFF: u32 = 3;
+    pub const FORCED_ON: u32 = 4;
 }
 
 #[derive(Clone)]
 pub struct StartupManager {
     base: String,
+    /// Where Windows keeps track of Store apps.
+    store: String,
     user_only: bool,
 }
 
 impl Default for StartupManager {
     fn default() -> Self {
-        Self { base: r"Software\Microsoft\Windows\CurrentVersion".into(), user_only: false }
+        Self {
+            base: r"Software\Microsoft\Windows\CurrentVersion".into(),
+            store: r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel".into(),
+            user_only: false,
+        }
     }
 }
 
 impl StartupManager {
     /// Tests use their own registry path, so they never touch real startup entries.
     pub fn at(base: &str) -> Self {
-        Self { base: base.into(), user_only: true }
+        Self { base: base.into(), store: format!(r"{base}\AppModel"), user_only: true }
     }
 
     pub fn list(&self) -> Vec<StartupEntry> {
@@ -58,6 +81,7 @@ impl StartupManager {
             self.read_folder(&mut list, win::known_folder(&FOLDERID_Startup), false);
             self.read_folder(&mut list, win::known_folder(&FOLDERID_CommonStartup), true);
         }
+        self.read_store_apps(&mut list);
         list.sort_by_key(|e| e.name.to_lowercase());
         list
     }
@@ -91,9 +115,49 @@ impl StartupManager {
         }
     }
 
+    /// An app only counts when its own description names the startup task, because Windows keeps other things here too.
+    fn read_store_apps(&self, list: &mut Vec<StartupEntry>) {
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok(packages) = user.open_subkey(format!(r"{}\Repository\Packages", self.store)) else { return };
+        for package in packages.enum_keys().flatten() {
+            // Name_version_processor_resources_publisher. The family leaves out everything in between.
+            let (Some((name, _)), Some((_, publisher))) = (package.split_once('_'), package.rsplit_once('_')) else { continue };
+            let family = format!(r"{}\SystemAppData\{name}_{publisher}", self.store);
+            let Ok(data) = user.open_subkey(&family) else { continue };
+            let tasks: Vec<String> = data.enum_keys().flatten()
+                .filter(|task| data.open_subkey(task).is_ok_and(|key| key.get_value::<u32, _>("State").is_ok()))
+                .collect();
+            if tasks.is_empty() {
+                continue;
+            }
+            let Ok(root) = packages.open_subkey(&package).and_then(|key| key.get_value::<String, _>("PackageRootFolder")) else { continue };
+            let root = PathBuf::from(root);
+            let Ok(manifest) = std::fs::read_to_string(root.join("AppxManifest.xml")) else { continue };
+            for task in tasks {
+                let Some(found) = find_task(&manifest, &task) else { continue };
+                let text = |raw: &str| resolve_text(&package, name, raw);
+                let exe = found.executable.map(|file| root.join(file));
+                let mut entry = StartupEntry {
+                    name: found.name.as_deref().and_then(text).unwrap_or_else(|| name.rsplit('.').next().unwrap_or(name).to_owned()),
+                    value_name: task.clone(),
+                    command: exe.as_ref().unwrap_or(&root).to_string_lossy().into_owned(),
+                    icon: exe.clone(),
+                    process: exe.as_deref().map(stem),
+                    exe: Some(exe.unwrap_or_else(|| root.clone())),
+                    publisher: found.publisher.as_deref().and_then(text),
+                    for_all_users: false,
+                    enabled: true,
+                    flag: Flag::Store(format!(r"{family}\{task}")),
+                };
+                entry.enabled = self.read_enabled(&entry);
+                list.push(entry);
+            }
+        }
+    }
+
     fn describe(&self, fallback: String, value_name: String, command: String, exe: Option<PathBuf>, for_all_users: bool, approved: &'static str) -> StartupEntry {
         let mut entry = StartupEntry {
-            name: fallback, value_name, command, exe: None, icon: None, publisher: None, for_all_users, enabled: true, approved, process: None,
+            name: fallback, value_name, command, exe: None, icon: None, publisher: None, for_all_users, enabled: true, flag: Flag::Approved(approved), process: None,
         };
         if let Some(exe) = exe {
             let process = launched_process(&entry.command).unwrap_or_else(|| stem(&exe));
@@ -115,13 +179,17 @@ impl StartupManager {
         entry
     }
 
-    fn approved_key(&self, entry: &StartupEntry) -> (RegKey, String) {
+    fn approved_key(&self, entry: &StartupEntry, name: &str) -> (RegKey, String) {
         let hive = if entry.for_all_users { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
-        (RegKey::predef(hive), format!(r"{}\Explorer\StartupApproved\{}", self.base, entry.approved))
+        (RegKey::predef(hive), format!(r"{}\Explorer\StartupApproved\{name}", self.base))
     }
 
     fn read_enabled(&self, entry: &StartupEntry) -> bool {
-        let (hive, path) = self.approved_key(entry);
+        let name = match &entry.flag {
+            Flag::Approved(name) => name,
+            Flag::Store(key) => return matches!(read_state(key), Ok(state::ON | state::FORCED_ON)),
+        };
+        let (hive, path) = self.approved_key(entry, name);
         let flag = hive.open_subkey(path).and_then(|key| key.get_raw_value(&entry.value_name));
         // No flag means never switched off. The lowest bit of the first byte marks "disabled".
         !flag.is_ok_and(|v| v.vtype == REG_BINARY && v.bytes.first().is_some_and(|b| b & 1 == 1))
@@ -129,7 +197,15 @@ impl StartupManager {
 
     /// Fails if Windows refuses, for example for all-user entries without administrator rights.
     pub fn set_enabled(&self, entry: &mut StartupEntry, enabled: bool) -> io::Result<()> {
-        let (hive, path) = self.approved_key(entry);
+        let name = match &entry.flag {
+            Flag::Approved(name) => name,
+            Flag::Store(key) => {
+                write_state(key, enabled)?;
+                entry.enabled = self.read_enabled(entry);
+                return Ok(());
+            }
+        };
+        let (hive, path) = self.approved_key(entry, name);
         let (key, _) = hive.create_subkey(path)?;
         let old = key.get_raw_value(&entry.value_name).ok().and_then(|v| v.bytes.first().copied()).unwrap_or(2);
         let mut flag = vec![0u8; 12];
@@ -141,6 +217,72 @@ impl StartupManager {
         entry.enabled = self.read_enabled(entry);
         Ok(())
     }
+}
+
+fn read_state(key: &str) -> io::Result<u32> {
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey(key)?.get_value("State")
+}
+
+/// Leaves the same traces as Task Manager.
+fn write_state(key: &str, on: bool) -> io::Result<()> {
+    if matches!(read_state(key)?, state::FORCED_OFF | state::FORCED_ON) {
+        return Err(io::Error::other("Your organization decides about this app."));
+    }
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(key, KEY_READ | KEY_WRITE)?;
+    if on {
+        key.set_value("UserEnabledStartupOnce", &1u32)?;
+    } else {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        key.set_value("LastDisabledTime", &now.as_secs())?;
+    }
+    key.set_value("State", &if on { state::ON } else { state::OFF })
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct StoreTask {
+    pub name: Option<String>,
+    pub publisher: Option<String>,
+    pub executable: Option<String>,
+}
+
+/// Looks up a startup task in the file in which a Store app describes itself.
+pub fn find_task(manifest: &str, task: &str) -> Option<StoreTask> {
+    let id = manifest.find(&format!("TaskId=\"{task}\""))?;
+    let start = manifest[..id].rfind('<')?;
+    let tag = &manifest[start..start + manifest[start..].find('>')?];
+    // The program is named by the part around the task, or else by the app itself.
+    let before = &manifest[..start];
+    let around = |name: &str| {
+        let open = before.rfind(name)?;
+        let tag = &before[open..];
+        attribute(&tag[..tag.find('>')?], "Executable")
+    };
+    let about = |field: &str| manifest.split_once(&format!("<{field}>")).and_then(|(_, rest)| rest.split('<').next()).map(plain);
+    let name = attribute(tag, "DisplayName").or_else(|| about("DisplayName"));
+    Some(StoreTask { name, publisher: about("PublisherDisplayName"), executable: around("Extension ").or_else(|| around("<Application ")) })
+}
+
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let (_, rest) = tag.split_once(&format!(" {name}=\""))?;
+    rest.split('"').next().map(plain)
+}
+
+fn plain(text: &str) -> String {
+    text.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// Names can be plain text, or point to a translation inside the app.
+fn resolve_text(package: &str, name: &str, raw: &str) -> Option<String> {
+    let Some(place) = raw.strip_prefix("ms-resource:") else {
+        return (!raw.trim().is_empty()).then(|| raw.to_owned());
+    };
+    let short = place.trim_start_matches('/');
+    [format!("ms-resource:{place}"), format!("ms-resource://{name}/{short}"), format!("ms-resource://{name}/Resources/{short}")].iter().find_map(|place| {
+        let mut buffer = [0u16; 256];
+        // SAFETY: the buffer is as long as it says.
+        unsafe { SHLoadIndirectString(&HSTRING::from(format!("@{{{package}?{place}}}")), &mut buffer, None) }.ok()?;
+        Some(win::text(&buffer)).filter(|text| !text.is_empty())
+    })
 }
 
 fn stem(path: &Path) -> String {
@@ -160,7 +302,7 @@ fn launched_process(command: &str) -> Option<String> {
 }
 
 /// Update.exe has a plain icon. The app itself sits next to it, in the newest folder named app-1.2.3.
-fn find_launched(exe: &Path, process: &str) -> Option<PathBuf> {
+pub(crate) fn find_launched(exe: &Path, process: &str) -> Option<PathBuf> {
     let mut versions: Vec<_> = std::fs::read_dir(exe.parent()?).ok()?.flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("app-"))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))

@@ -1,13 +1,15 @@
 //! Power plans, and Windows settings that can be switched off for speed and back on again.
 
-use std::io;
+use std::path::PathBuf;
+use std::{fs, io};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Power::{ACCESS_SCHEME, PowerEnumerate, PowerGetActiveScheme, PowerReadFriendlyName, PowerSetActiveScheme};
+use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, GUID, HSTRING};
 use winreg::RegKey;
-use winreg::enums::HKEY_CURRENT_USER;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
 use crate::win::{self, LocalMemory};
 
@@ -60,6 +62,10 @@ fn active_plan() -> Option<GUID> {
     }
 }
 
+pub fn is_saving_power() -> bool {
+    active_plan() == Some(SAVER)
+}
+
 fn plan_name(id: &GUID) -> String {
     let mut buffer = [0u16; 256];
     let mut size = size_of_val(&buffer) as u32;
@@ -77,8 +83,11 @@ pub fn activate_plan(id: &GUID) -> Result<(), String> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tweak {
     Animations,
+    MenuDelay,
     Transparency,
+    Suggestions,
     GameMode,
+    WindowedGames,
     GameCapture,
 }
 
@@ -86,15 +95,36 @@ const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Per
 const GAME_DVR: &str = r"Software\Microsoft\Windows\CurrentVersion\GameDVR";
 const GAME_BAR: &str = r"Software\Microsoft\GameBar";
 const GAME_STORE: &str = r"System\GameConfigStore";
+const GRAPHICS: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+const SUGGESTIONS: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+const USUAL_MENU_DELAY: u32 = 400;
 
 impl Tweak {
-    pub const ALL: [Self; 4] = [Self::Animations, Self::Transparency, Self::GameMode, Self::GameCapture];
+    pub const ALL: [Self; 7] =
+        [Self::Animations, Self::MenuDelay, Self::Transparency, Self::Suggestions, Self::GameMode, Self::WindowedGames, Self::GameCapture];
+
+    /// The ones this version of Windows has.
+    pub fn available() -> impl Iterator<Item = Self> {
+        const WINDOWS_11: u32 = 22000;
+        let version = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+        let build: String = version.and_then(|key| key.get_value("CurrentBuildNumber")).unwrap_or_default();
+        let is_new = build.parse().is_ok_and(|b: u32| b >= WINDOWS_11);
+        Self::ALL.into_iter().filter(move |t| is_new || *t != Self::WindowedGames)
+    }
+
+    /// The position that makes the PC faster.
+    pub fn fast(self) -> bool {
+        matches!(self, Self::GameMode | Self::WindowedGames)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Animations => "Window animations",
+            Self::MenuDelay => "Menu delay",
             Self::Transparency => "Transparency effects",
+            Self::Suggestions => "Tips and suggested apps",
             Self::GameMode => "Game Mode",
+            Self::WindowedGames => "Optimizations for windowed games",
             Self::GameCapture => "Game capture (Xbox Game Bar)",
         }
     }
@@ -102,8 +132,11 @@ impl Tweak {
     pub fn detail(self) -> &'static str {
         match self {
             Self::Animations => "Turn off to make windows open and minimize instantly.",
+            Self::MenuDelay => "Turn off to open submenus straight away instead of after a short wait.",
             Self::Transparency => "Turn off to take a little work off the graphics card. Helps most on older PCs.",
+            Self::Suggestions => "Turn off to stop Windows from showing tips and adding suggested apps by itself.",
             Self::GameMode => "Best left on. Holds back Windows updates and background work while you play.",
+            Self::WindowedGames => "Best left on. Games in a window respond faster. Restart a game to notice it.",
             Self::GameCapture => "Turn off if you never record games. Can improve frame rates.",
         }
     }
@@ -111,8 +144,11 @@ impl Tweak {
     pub fn read(self) -> bool {
         match self {
             Self::Animations => animations_on(),
+            Self::MenuDelay => menu_delay() > 0,
             Self::Transparency => read_number(PERSONALIZE, "EnableTransparency", 1) != 0,
+            Self::Suggestions => ["SilentInstalledAppsEnabled", "SubscribedContent-338389Enabled"].iter().any(|n| read_number(SUGGESTIONS, n, 1) != 0),
             Self::GameMode => read_number(GAME_BAR, "AutoGameModeEnabled", 1) != 0,
+            Self::WindowedGames => graphics_options().split(';').any(|o| o.trim() == "SwapEffectUpgradeEnable=1"),
             Self::GameCapture => read_number(GAME_DVR, "AppCaptureEnabled", 1) != 0 && read_number(GAME_STORE, "GameDVR_Enabled", 1) != 0,
         }
     }
@@ -125,6 +161,19 @@ impl Tweak {
                 let value = on.then_some(std::ptr::without_provenance_mut(1));
                 SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0, value, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE).map_err(|e| e.message())
             },
+            // SAFETY: this setting takes its value in place of a size, and no pointer.
+            Self::MenuDelay => unsafe {
+                let value = match (on, menu_delay()) {
+                    (false, _) => 0,
+                    (true, 0) => USUAL_MENU_DELAY,
+                    (true, own) => own,
+                };
+                SystemParametersInfoW(SPI_SETMENUSHOWDELAY, value, None, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE).map_err(|e| e.message())
+            },
+            Self::Suggestions => {
+                store(SUGGESTIONS, "SilentInstalledAppsEnabled")?;
+                store(SUGGESTIONS, "SubscribedContent-338389Enabled")
+            }
             Self::Transparency => {
                 store(PERSONALIZE, "EnableTransparency")?;
                 let area = HSTRING::from("ImmersiveColorSet");
@@ -134,12 +183,99 @@ impl Tweak {
                 Ok(())
             }
             Self::GameMode => store(GAME_BAR, "AutoGameModeEnabled"),
+            Self::WindowedGames => {
+                let options = with_option(&graphics_options(), "SwapEffectUpgradeEnable", on);
+                let key = RegKey::predef(HKEY_CURRENT_USER).create_subkey(GRAPHICS);
+                key.and_then(|(key, _)| key.set_value(GRAPHICS_OPTIONS, &options)).map_err(|e| e.to_string())
+            }
             Self::GameCapture => {
                 store(GAME_DVR, "AppCaptureEnabled")?;
                 store(GAME_STORE, "GameDVR_Enabled")
             }
         }
     }
+}
+
+/// Several graphics settings share one line of text: Name=1;Other=0;
+const GRAPHICS_OPTIONS: &str = "DirectXUserGlobalSettings";
+
+fn graphics_options() -> String {
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey(GRAPHICS).and_then(|key| key.get_value(GRAPHICS_OPTIONS)).unwrap_or_default()
+}
+
+/// Changes one option in such a line and leaves the others alone.
+pub fn with_option(line: &str, name: &str, on: bool) -> String {
+    let others = line.split(';').map(str::trim).filter(|o| !o.is_empty() && o.split('=').next() != Some(name));
+    let mut text: String = others.map(|o| format!("{o};")).collect();
+    text += &format!("{name}={};", on as u8);
+    text
+}
+
+/// The switches as the window uses them. Tests put harmless ones in their place.
+#[derive(Clone)]
+pub struct Switches {
+    pub read: fn(Tweak) -> bool,
+    pub write: fn(Tweak, bool) -> Result<(), String>,
+    /// Holds the settings from before `speed_up`, so they can be put back, also after a restart.
+    pub before: PathBuf,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        let folder = win::known_folder(&FOLDERID_RoamingAppData).unwrap_or_default().join("PC Tune-Up");
+        Self { read: Tweak::read, write: Tweak::write, before: folder.join("settings-before.txt") }
+    }
+}
+
+impl Switches {
+    /// The ones that are not in their fastest position.
+    pub fn slow(&self) -> Vec<Tweak> {
+        Tweak::available().filter(|t| (self.read)(*t) != t.fast()).collect()
+    }
+
+    /// The settings from before `speed_up`. Empty when there is nothing to put back.
+    pub fn remembered(&self) -> Vec<(Tweak, bool)> {
+        let bytes = fs::read(&self.before).unwrap_or_default();
+        let known = |line: &str| {
+            let (name, value) = line.split_once('=')?;
+            Some((Tweak::ALL.into_iter().find(|t| format!("{t:?}") == name)?, value == "on"))
+        };
+        String::from_utf8_lossy(&bytes).lines().filter_map(|l| known(l.trim())).collect()
+    }
+
+    /// Puts these switches in their fastest position. Nothing changes unless the old settings could be noted first.
+    pub fn speed_up(&self, tweaks: &[Tweak]) -> Result<(), String> {
+        let mut before = self.remembered();
+        for &tweak in tweaks {
+            // Whatever was noted earlier is older, so that is what the user had before this app changed it.
+            if !before.iter().any(|(t, _)| *t == tweak) {
+                before.push((tweak, (self.read)(tweak)));
+            }
+        }
+        let lines: String = before.iter().map(|(t, on)| format!("{t:?}={}\r\n", if *on { "on" } else { "off" })).collect();
+        let folder = self.before.parent().map_or(Ok(()), fs::create_dir_all);
+        folder.and_then(|()| fs::write(&self.before, lines)).map_err(|e| e.to_string())?;
+        self.write_all(tweaks.iter().map(|t| (*t, t.fast())))
+    }
+
+    pub fn put_back(&self) -> Result<(), String> {
+        self.write_all(self.remembered().into_iter())?;
+        fs::remove_file(&self.before).map_err(|e| e.to_string())
+    }
+
+    /// Goes on after a failure, so one stubborn setting doesn't hold up the rest.
+    fn write_all(&self, all: impl Iterator<Item = (Tweak, bool)>) -> Result<(), String> {
+        let failed: Vec<String> = all.filter_map(|(t, on)| (self.write)(t, on).err().map(|why| format!("{}: {why}", t.name()))).collect();
+        if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
+    }
+}
+
+/// In thousandths of a second.
+fn menu_delay() -> u32 {
+    let mut delay = USUAL_MENU_DELAY;
+    // SAFETY: the setting is a number, which is what the pointer leads to.
+    let read = unsafe { SystemParametersInfoW(SPI_GETMENUSHOWDELAY, 0, Some((&raw mut delay).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    if read.is_err() { USUAL_MENU_DELAY } else { delay }
 }
 
 pub fn animations_on() -> bool {

@@ -96,6 +96,8 @@ pub struct RunningApp {
     pub memory: u64,
     pub cpu: f64,
     pub can_close: bool,
+    /// Lets everything else go first, as set by `slow_down` or by Task Manager's efficiency mode.
+    pub slowed: bool,
     pub ids: Vec<ProcessId>,
 }
 
@@ -120,6 +122,7 @@ struct Raw {
     created: i64,
     cpu: i64,
     memory: u64,
+    priority: i32,
 }
 
 /// Every process, in one call.
@@ -162,6 +165,7 @@ fn snapshot() -> Vec<Raw> {
                     created: number(32),
                     cpu: number(40) + number(48),
                     memory: number(8).max(0) as u64, // the private working set
+                    priority: at.add(72).cast::<i32>().read_unaligned(),
                 });
             }
             let next = at.cast::<u32>().read_unaligned();
@@ -246,11 +250,13 @@ impl ProcessMonitor {
                     process: p.name,
                     path: id.path.clone(),
                     can_close,
+                    slowed: true,
                     ..Default::default()
                 }
             });
             app.memory += p.memory;
             app.can_close &= can_close;
+            app.slowed &= p.priority == IDLE_PRIORITY;
             app.ids.push(ProcessId { pid: p.pid, created: p.created });
             if let (Some(elapsed), Some(&(created, cpu))) = (elapsed, self.last.get(&p.pid))
                 && created == p.created && elapsed > 0.0
@@ -262,9 +268,73 @@ impl ProcessMonitor {
         self.identities.retain(|pid, _| times.contains_key(pid));
         self.last = times;
         let mut apps: Vec<RunningApp> = groups.into_values().collect();
+        for app in &mut apps {
+            // Some programs choose a low priority themselves, so look for the other half of it too.
+            app.slowed = app.slowed && app.can_close && app.ids.iter().any(|id| is_throttled(id.pid));
+        }
         apps.sort_by(|a, b| b.memory.cmp(&a.memory).then_with(|| a.process.cmp(&b.process)));
         apps
     }
+}
+
+/// What Windows calls the lowest priority in its process list.
+const IDLE_PRIORITY: i32 = 4;
+
+fn is_throttled(pid: u32) -> bool {
+    let mut state = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ..Default::default() };
+    // SAFETY: the struct is a local with its version filled in.
+    let read = unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(Owned).and_then(|process| {
+            GetProcessInformation(process.0, ProcessPowerThrottling, (&raw mut state).cast(), size_of_val(&state) as u32)
+        })
+    };
+    read.is_ok() && state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0
+}
+
+/// The priority each process had before it was slowed down.
+pub type Priorities = Vec<(ProcessId, PROCESS_CREATION_FLAGS)>;
+
+/// Keeps an app open but lets everything else go first: the lowest priority, on the processor's efficient cores.
+/// This is what Task Manager calls efficiency mode. It ends when the app is closed, or with `full_speed`.
+/// Returns the old priorities, or None when Windows refused every process.
+pub fn slow_down(app: &RunningApp) -> Option<Priorities> {
+    let mut before = Vec::new();
+    for id in &app.ids {
+        // SAFETY: the handle is open, and was checked to be the process the user chose.
+        if let Opened::Yes(process) = open_same(*id, PROCESS_SET_INFORMATION) {
+            let old = unsafe { GetPriorityClass(process.0) };
+            if unsafe { SetPriorityClass(process.0, IDLE_PRIORITY_CLASS) }.is_ok() {
+                throttle(&process, true);
+                before.push((*id, PROCESS_CREATION_FLAGS(old)));
+            }
+        }
+    }
+    (!before.is_empty()).then_some(before)
+}
+
+/// Undoes `slow_down`. A process without a known old priority gets the normal one.
+/// Returns false when Windows refused every process.
+pub fn full_speed(app: &RunningApp, before: &Priorities) -> bool {
+    let mut done = false;
+    for id in &app.ids {
+        if let Opened::Yes(process) = open_same(*id, PROCESS_SET_INFORMATION) {
+            let old = before.iter().find(|(known, _)| known == id).map(|(_, priority)| *priority).filter(|p| p.0 != 0);
+            // SAFETY: the handle is open, and was checked to be the process the user chose.
+            if unsafe { SetPriorityClass(process.0, old.unwrap_or(NORMAL_PRIORITY_CLASS)) }.is_ok() {
+                throttle(&process, false);
+                done = true;
+            }
+        }
+    }
+    done
+}
+
+/// Windows 10 before 2017 has no such setting, and then the priority alone does the work.
+fn throttle(process: &Owned, on: bool) {
+    let mask = if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 }; // 0 leaves the choice to Windows again
+    let state = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: mask, StateMask: mask };
+    // SAFETY: the struct is a local, and the handle is open.
+    unsafe { let _ = SetProcessInformation(process.0, ProcessPowerThrottling, (&raw const state).cast(), size_of_val(&state) as u32); }
 }
 
 fn identify(pid: u32, created: i64) -> Identity {
@@ -287,7 +357,7 @@ pub fn close(app: &RunningApp, force: bool, patience: Duration) -> usize {
     let mut open = Vec::new();
     let mut protected = 0;
     for id in &app.ids {
-        match open_same(*id, force) {
+        match open_same(*id, if force { PROCESS_TERMINATE } else { PROCESS_ACCESS_RIGHTS(0) }) {
             Opened::Yes(process) => open.push((id.pid, process)),
             Opened::Protected => protected += 1,
             Opened::Gone => {}
@@ -318,11 +388,8 @@ enum Opened {
     Gone,
 }
 
-fn open_same(id: ProcessId, to_end_it: bool) -> Opened {
-    let mut rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-    if to_end_it {
-        rights |= PROCESS_TERMINATE;
-    }
+fn open_same(id: ProcessId, extra: PROCESS_ACCESS_RIGHTS) -> Opened {
+    let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | extra;
     // SAFETY: plain queries into locals.
     unsafe {
         let process = match OpenProcess(rights, false, id.pid) {

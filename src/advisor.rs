@@ -1,6 +1,7 @@
 //! Decides what is worth telling the user. Pure logic, so it can be tested without a real PC state.
 
 use crate::format;
+use crate::services::Checkup;
 use crate::system::{RunningApp, Vitals};
 
 const GB: u64 = 1 << 30;
@@ -16,6 +17,7 @@ pub enum Page {
     Overview,
     Cleanup,
     Large,
+    Care,
     Startup,
     Running,
     Network,
@@ -61,7 +63,7 @@ pub fn summarize(findings: usize, junk: u64, shaders: u64) -> Headline {
     Headline { title, detail: detail.into(), offers_cleanup: false }
 }
 
-pub fn review(v: &Vitals, apps: &[RunningApp], startup_on: usize) -> Vec<Finding> {
+pub fn review(v: &Vitals, apps: &[RunningApp], startup_on: usize, checkup: &Checkup) -> Vec<Finding> {
     let mut list = Vec::new();
 
     let free = if v.memory_total == 0 { 1.0 } else { v.memory_free as f64 / v.memory_total as f64 };
@@ -98,6 +100,35 @@ pub fn review(v: &Vitals, apps: &[RunningApp], startup_on: usize) -> Vec<Finding
             title: format!("Drive {} is filling up", v.disk_name),
             detail: "Windows slows down on a nearly full drive. A few large files usually make the difference.".into(),
             action: Some(("Find large files", Page::Large)),
+        });
+        if checkup.drive.hibernation >= 2 * GB {
+            list.push(Finding {
+                level: Level::Warn,
+                figure: format::size(checkup.drive.hibernation),
+                title: format!("Hibernation takes space on {}", v.disk_name),
+                detail: "You can turn it off to get that space back. Windows then starts a little slower after Shut down.".into(),
+                action: Some(("See drive care", Page::Care)),
+            });
+        }
+    }
+
+    if checkup.saving_power {
+        list.push(Finding {
+            level: Level::Warn,
+            figure: "Slow".into(),
+            title: "The power saver plan is on".into(),
+            detail: "It holds the processor back all the time. Balanced is faster, and still saves power when the PC has little to do.".into(),
+            action: Some(("Change power plan", Page::Settings)),
+        });
+    }
+
+    if let Some(screen) = checkup.hardware.screens.iter().find(|s| s.is_held_back()) {
+        list.push(Finding {
+            level: Level::Warn,
+            figure: format!("{} Hz", screen.now),
+            title: "Your screen can run faster".into(),
+            detail: format!("It can show {} pictures per second, so games and scrolling would look smoother.", screen.best),
+            action: Some(("See speed settings", Page::Settings)),
         });
     }
 

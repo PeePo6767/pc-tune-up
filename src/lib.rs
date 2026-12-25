@@ -1,9 +1,11 @@
 //! PC Tune-Up: a small, honest tune-up app for Windows.
 
 pub mod advisor;
+pub mod care;
 pub mod cleaner;
 pub mod files;
 pub mod format;
+pub mod hardware;
 pub mod network;
 pub mod proxy;
 pub mod services;

@@ -9,16 +9,20 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use common::{Mode, Sandbox, StandIn, TestKey, dead_address, set_age};
 use pc_tune_up::advisor::{self, Level, Page};
+use pc_tune_up::care::{self, DriveCare, Job};
 use pc_tune_up::cleaner::{self, Blocker, CleanPath, CleanTarget};
+use pc_tune_up::hardware::{self, Hardware, MemorySpeed, Screen};
 use pc_tune_up::network::{self, Connection, DnsChoice};
 use pc_tune_up::proxy::{ProxyStore, SavedProxy, parse_address, test_proxy};
-use pc_tune_up::settings::{self, Tweak};
-use pc_tune_up::startup::{StartupManager, parse_exe};
+use pc_tune_up::services::Checkup;
+use pc_tune_up::settings::{self, Switches, Tweak};
+use pc_tune_up::startup::{StartupManager, find_task, parse_exe};
 use pc_tune_up::system::{self, ProcessId, ProcessMonitor, RunningApp, Vitals};
 use pc_tune_up::{files, format, win};
 use windows::Win32::UI::Shell::*;
@@ -116,6 +120,26 @@ fn the_cleaner_refuses_folders_that_matter() {
     }
 }
 
+/// Apps keep sign-ins, messages and settings right next to their caches.
+#[test]
+fn only_the_cache_folders_of_apps_are_cleaned() {
+    let caches = [
+        "cache", "code cache", "gpucache", "cache2", "cacheddata", "cachedextensionvsixs", "_cacache", "v3-cache", "go-build", "data", "temp",
+        "crashdumps", "reportarchive", "reportqueue", "minidump", "livekernelreports", "d3dscache", "dxcache", "glcache", "dxccache", "vkcache",
+        "displaydriver", "amd",
+    ];
+    let own_temp = std::env::temp_dir();
+    for target in cleaner::build_targets() {
+        for path in target.paths.iter().filter(|p| p.root != own_temp) {
+            let name = path.root.file_name().unwrap().to_string_lossy().to_lowercase();
+            assert!(caches.contains(&name.as_str()), "{} would clean {:?}", target.name, path.root);
+            assert!(name != "data" || path.root.ends_with(r"Spotify\Data"), "{:?} is not a cache", path.root);
+        }
+        let is_app = target.name.ends_with(" cache") && target.id != "shaders";
+        assert!(!is_app || target.blocker.is_some(), "{} waits until the app is closed", target.name);
+    }
+}
+
 #[test]
 fn startup_entries_switch_off_and_on() {
     let key = TestKey::new("flags");
@@ -154,6 +178,54 @@ fn startup_commands_lead_to_the_program() {
     let entry = StartupManager::at(&key.0).list().pop().unwrap();
     assert_eq!((entry.name.as_str(), entry.process.as_deref()), ("Chat", Some("Chat")), "an entry is named after the app, not its launcher");
     assert_eq!(entry.icon, Some(real), "and shows the app's icon");
+}
+
+#[test]
+fn store_apps_switch_off_and_on() {
+    let (sandbox, key) = (Sandbox::new("store-apps"), TestKey::new("store-apps"));
+    let folder = sandbox.path("Maker.Chat");
+    fs::create_dir_all(&folder).unwrap();
+    let manifest = r#"<Package><Properties><DisplayName>Chat app</DisplayName><PublisherDisplayName>Maker &amp; Co</PublisherDisplayName></Properties>
+        <Applications><Application Id="App" Executable="app\Chat.exe" EntryPoint="x"><Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="app\Starter.exe" EntryPoint="x">
+        <desktop:StartupTask TaskId="ChatStart" Enabled="true" DisplayName="Chat" /></desktop:Extension>
+        <uap5:Extension Category="windows.startupTask"><uap5:StartupTask TaskId="Second"/></uap5:Extension>
+        </Extensions></Application></Applications></Package>"#;
+    fs::write(folder.join("AppxManifest.xml"), manifest).unwrap();
+    key.create(r"AppModel\Repository\Packages\Maker.Chat_1.2.3.4_x64__abc123").set_value("PackageRootFolder", &folder.as_os_str()).unwrap();
+    let task = key.create(r"AppModel\SystemAppData\Maker.Chat_abc123\ChatStart");
+    task.set_value("State", &2u32).unwrap();
+    key.create(r"AppModel\SystemAppData\Maker.Chat_abc123\SomethingElse").set_value("State", &2u32).unwrap();
+    key.create(r"AppModel\SystemAppData\Gone.App_abc123\Start").set_value("State", &2u32).unwrap();
+
+    let manager = StartupManager::at(&key.0);
+    let mut list = manager.list();
+    assert_eq!(list.len(), 1, "lists only startup tasks of apps that are installed: {list:?}");
+    let mut entry = list.pop().unwrap();
+    assert_eq!((entry.name.as_str(), entry.publisher.as_deref()), ("Chat", Some("Maker & Co")));
+    assert_eq!(entry.exe, Some(folder.join(r"app\Starter.exe")));
+    assert!(entry.enabled);
+    let state = || task.get_value::<u32, _>("State").unwrap();
+    manager.set_enabled(&mut entry, false).unwrap();
+    assert!(!entry.enabled && !manager.list()[0].enabled && state() == 1, "switching off writes what Task Manager writes");
+    assert!(task.get_value::<u64, _>("LastDisabledTime").unwrap() > 1_700_000_000, "with the time it was switched off");
+    manager.set_enabled(&mut entry, true).unwrap();
+    assert!(entry.enabled && state() == 2, "and back on");
+    task.set_value("State", &4u32).unwrap();
+    assert!(manager.set_enabled(&mut entry, false).is_err() && state() == 4, "a choice made by an organization stays");
+
+    let second = find_task(manifest, "Second").unwrap();
+    assert_eq!(second.executable.as_deref(), Some(r"app\Chat.exe"), "a task without its own program starts the app");
+    assert_eq!(second.name.as_deref(), Some("Chat app"), "and one without a name is named after it");
+    assert_eq!(find_task(manifest, "Third"), None);
+}
+
+/// Real names and folders, read only.
+#[test]
+fn installed_store_apps_have_names() {
+    for entry in StartupManager::default().list() {
+        assert!(!entry.name.trim().is_empty() && !entry.name.contains("ms-resource"), "{entry:?}");
+    }
 }
 
 #[test]
@@ -205,6 +277,87 @@ fn closing_an_app_is_polite_first() {
 }
 
 #[test]
+fn an_app_can_be_slowed_down_and_sped_up() {
+    let sandbox = Sandbox::new("pace");
+    let copy = sandbox.path("pctuneup-pace.exe");
+    fs::copy(win::known_folder(&FOLDERID_System).unwrap().join("ping.exe"), &copy).unwrap();
+    const NO_WINDOW: u32 = 0x0800_0000;
+    const BELOW_NORMAL: u32 = 0x4000;
+    let mut dummy = Command::new(&copy).args(["-n", "60", "127.0.0.1"]).creation_flags(NO_WINDOW | BELOW_NORMAL).stdout(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let look = || ProcessMonitor::default().read().into_iter().find(|a| a.process == "pctuneup-pace").unwrap();
+    let app = look();
+    let before = system::slow_down(&app);
+    let slowed = look().slowed;
+    let known = before.as_ref().is_some_and(|b| b.len() == 1 && b[0].1.0 == BELOW_NORMAL);
+    let stale = RunningApp { ids: vec![ProcessId { created: app.ids[0].created - 1, ..app.ids[0] }], ..app.clone() };
+    let refuses_stale = !system::full_speed(&stale, &Vec::new()) && look().slowed;
+    let restored = system::full_speed(&app, &before.unwrap_or_default());
+    let again = system::slow_down(&look()).unwrap_or_default();
+    let is_back = again.first().is_some_and(|b| b.1.0 == BELOW_NORMAL);
+    dummy.kill().unwrap();
+    dummy.wait().unwrap();
+    assert!(!app.slowed, "an ordinary app is not shown as slowed down");
+    assert!(slowed && known, "slowing down works, and the old priority is noted");
+    assert!(refuses_stale, "a reused process id is left alone");
+    assert!(restored && is_back, "full speed brings back the old priority");
+    for _ in 0..50 {
+        if fs::remove_file(&copy).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn drive_jobs_use_only_fixed_commands() {
+    let command = |job: Job| {
+        let (tool, arguments) = job.command("C:");
+        format!("{tool} {}", arguments.join(" "))
+    };
+    assert_eq!(Job::ALL.map(command), [
+        "defrag.exe C: /O",
+        "Dism.exe /Online /Cleanup-Image /StartComponentCleanup",
+        "powercfg.exe /hibernate off",
+        "powercfg.exe /hibernate on",
+    ]);
+    for bad in [&[][..], &["format"], &["optimize", "D:"], &["optimize & calc"], &[""]] {
+        let arguments: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+        assert_eq!(care::run_from_arguments(&arguments), 2, "the administrator step refuses {bad:?}");
+    }
+    let drive = DriveCare::read();
+    assert!(drive.drive.len() == 2 && drive.drive.ends_with(':'));
+    assert!(drive.hibernation == 0 || drive.hibernation > 100 << 20, "the hibernation file has a believable size");
+}
+
+#[test]
+fn hardware_speed_is_read_from_the_firmware() {
+    // One part of another kind, a module, an empty slot and a slower module, as firmware lays them out.
+    let module = |size: u16, rated: u16, now: u16| {
+        let mut part = vec![0u8; 0x28];
+        (part[0], part[1]) = (17, 0x28);
+        part[0x0C..0x0E].copy_from_slice(&size.to_le_bytes());
+        part[0x15..0x17].copy_from_slice(&rated.to_le_bytes());
+        part[0x20..0x22].copy_from_slice(&now.to_le_bytes());
+        part.extend(b"DIMM 1\0Maker\0\0");
+        part
+    };
+    let other = vec![4, 6, 1, 0, 9, 9, 0, 0];
+    let table = [other, module(8192, 3600, 2133), module(0, 0, 0), module(8192, 3200, 2133)].concat();
+    let speed = hardware::memory_speed(&table).unwrap();
+    assert_eq!(speed, MemorySpeed { now: 2133, rated: 3200 }, "goes by the slowest module, and skips empty slots");
+    assert!(speed.is_held_back() && !MemorySpeed { now: 5200, rated: 5600 }.is_held_back());
+    assert_eq!(hardware::memory_speed(&module(8192, 0, 2133)), None, "does not guess what the firmware leaves out");
+    for end in 0..table.len() {
+        hardware::memory_speed(&table[..end]); // a table that is cut short must not crash the app
+    }
+    assert!(Screen { now: 60, best: 144 }.is_held_back() && !Screen { now: 59, best: 60 }.is_held_back());
+    for screen in Hardware::read().screens {
+        assert!(screen.now > 1 && screen.best >= screen.now, "{screen:?}");
+    }
+}
+
+#[test]
 fn the_real_program_opens_and_closes_when_asked() {
     let mut program = Command::new(env!("CARGO_BIN_EXE_pc-tune-up")).spawn().unwrap();
     let list = ProcessMonitor::default().read();
@@ -243,6 +396,50 @@ fn settings_can_be_read_and_written_back() {
     let before = active();
     settings::activate_plan(&before).unwrap();
     assert_eq!(active(), before);
+}
+
+#[test]
+fn one_graphics_option_changes_without_the_others() {
+    let change = |line, on| settings::with_option(line, "SwapEffectUpgradeEnable", on);
+    assert_eq!(change("", true), "SwapEffectUpgradeEnable=1;");
+    assert_eq!(change("VRROptimizeEnable=0;SwapEffectUpgradeEnable=1;", false), "VRROptimizeEnable=0;SwapEffectUpgradeEnable=0;");
+}
+
+#[test]
+fn the_fastest_settings_can_be_undone() {
+    static ON: Mutex<Vec<Tweak>> = Mutex::new(Vec::new());
+    fn read(tweak: Tweak) -> bool {
+        ON.lock().unwrap().contains(&tweak)
+    }
+    fn write(tweak: Tweak, on: bool) -> Result<(), String> {
+        let mut all = ON.lock().unwrap();
+        all.retain(|t| *t != tweak);
+        if on {
+            all.push(tweak);
+        }
+        Ok(())
+    }
+    let sandbox = Sandbox::new("fastest");
+    let start = [Tweak::Animations, Tweak::GameMode, Tweak::GameCapture];
+    let is_as_before = || Tweak::ALL.iter().all(|t| read(*t) == start.contains(t));
+    ON.lock().unwrap().extend(start);
+
+    // The folder for the note can't be made where a file is in the way.
+    let blocked = Switches { read, write, before: sandbox.file("file", 1, 0).join("before.txt") };
+    assert!(blocked.speed_up(&blocked.slow()).is_err() && is_as_before(), "nothing changes when the old settings can't be noted");
+
+    let switches = Switches { read, write, before: sandbox.path(r"new\before.txt") };
+    assert!(switches.remembered().is_empty() && switches.slow().contains(&Tweak::Animations) && !switches.slow().contains(&Tweak::GameMode));
+    switches.speed_up(&switches.slow()).unwrap();
+    assert!(switches.slow().is_empty(), "every switch is in its fastest position");
+    write(Tweak::Transparency, true).unwrap();
+    switches.speed_up(&switches.slow()).unwrap();
+    write(Tweak::Animations, true).unwrap();
+    switches.speed_up(&switches.slow()).unwrap();
+    let again = Switches { ..switches.clone() }; // as after a restart
+    again.put_back().unwrap();
+    assert!(read(Tweak::Animations) && read(Tweak::GameMode) && read(Tweak::GameCapture), "the first settings come back, not later ones");
+    assert!(again.remembered().is_empty(), "and there is nothing left to put back");
 }
 
 #[test]
@@ -323,17 +520,28 @@ fn proxies_are_tested_before_use() {
 fn advice_fits_the_pc() {
     let day = |n: u64| Duration::from_secs(n * 86_400);
     let healthy = Vitals { memory_total: 32 * GB, memory_free: 16 * GB, disk_total: 1000 * GB, disk_free: 500 * GB, disk_name: "C:".into(), uptime: day(1) };
-    assert!(advisor::review(&healthy, &[], 5).is_empty(), "a healthy PC gets no advice");
+    let fine = Checkup::default();
+    assert!(advisor::review(&healthy, &[], 5, &fine).is_empty(), "a healthy PC gets no advice");
     assert!(advisor::summarize(0, 0, 0).title.contains("good shape"), "and is told so");
 
     let struggling = Vitals { memory_free: GB, disk_free: 100 * GB, uptime: day(12), ..healthy };
-    let all = advisor::review(&struggling, &[], 18);
+    let all = advisor::review(&struggling, &[], 18, &fine);
     assert_eq!(all.len(), 4, "a struggling PC gets all four");
     assert!(all[0].level == Level::Bad && all[0].action.unwrap().1 == Page::Running, "worst first");
     let app = |name: &str, memory| RunningApp { name: name.into(), can_close: true, memory, ..Default::default() };
-    let detail = |app| advisor::review(&struggling, &[app], 0)[0].detail.clone();
+    let detail = |app| advisor::review(&struggling, &[app], 0, &fine)[0].detail.clone();
     assert!(detail(app("Game", 25 * GB)).contains("Game"), "names the app when an app is using the memory");
     assert!(!detail(app("Notes", 2 * GB)).contains("Notes"), "does not blame a small app for memory it isn't using");
+
+    let held_back = Checkup {
+        drive: DriveCare { hibernation: 12 * GB, ..Default::default() },
+        hardware: Hardware { screens: vec![Screen { now: 60, best: 60 }, Screen { now: 60, best: 144 }], memory: None },
+        saving_power: true,
+    };
+    let pages: Vec<Page> = advisor::review(&Vitals { disk_free: 500 * GB, memory_free: 16 * GB, uptime: day(1), ..struggling.clone() }, &[], 0, &held_back)
+        .iter().filter_map(|f| f.action).map(|a| a.1).collect();
+    assert_eq!(pages, [Page::Settings, Page::Settings], "mentions a slow screen and power plan, and hibernation only when space is short");
+    assert!(advisor::review(&struggling, &[], 0, &held_back).iter().any(|f| f.action.is_some_and(|a| a.1 == Page::Care) && f.figure == "12.0 GB"));
 
     let headline = advisor::summarize(4, 4 * GB, 96 * GB);
     assert!(headline.offers_cleanup && headline.title.ends_with("100.0\u{a0}GB") && headline.detail.contains("96.0 GB"), "leads with the space that can be freed");

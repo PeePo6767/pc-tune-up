@@ -7,7 +7,7 @@ use egui::{Align2, Rect, Ui, pos2};
 use super::theme::theme;
 use super::{App, WINDOWS_SYMBOL, widgets as w};
 use crate::format;
-use crate::system::{self, RunningApp};
+use crate::system::{self, Priorities, RunningApp};
 
 const SHOWN: usize = 30;
 
@@ -22,6 +22,8 @@ pub struct Running {
     status: String,
     /// The pointer or the keyboard is on the list.
     in_use: bool,
+    /// How important each process was to Windows before this app slowed it down.
+    before: Priorities,
 }
 
 impl App {
@@ -63,6 +65,27 @@ impl App {
         });
     }
 
+    fn change_pace(&mut self, app: RunningApp) {
+        let (done, news) = if app.slowed {
+            let news = format!("{} runs at full speed again.", app.name);
+            let done = system::full_speed(&app, &self.running.before);
+            self.running.before.retain(|(id, _)| !app.ids.contains(id));
+            (done, news)
+        } else {
+            let before = system::slow_down(&app);
+            let done = before.is_some();
+            self.running.before.extend(before.unwrap_or_default());
+            (done, format!("{} is slowed down until you close it or choose Full speed. Everything else goes first.", app.name))
+        };
+        self.running.status = if done { news } else { format!("Windows would not let {} be changed. Try again as administrator.", app.name) };
+        for row in &mut self.running.rows {
+            if done && row.app.process == app.process {
+                row.app.slowed = !app.slowed;
+            }
+        }
+        self.sample();
+    }
+
     fn report_closed(&mut self, app: &RunningApp, left: usize) {
         self.running.status = if left == 0 {
             format!("{} closed. That frees about {}.", app.name, format::size(app.memory))
@@ -76,22 +99,27 @@ impl App {
         const MEMORY: f32 = 82.0;
         const CPU: f32 = 66.0;
         const ACTION: f32 = 88.0;
+        const PACE: f32 = 96.0;
         let t = theme(ui);
         ui.add_space(4.0);
-        w::page_head(ui, "Running apps", "Biggest memory users first. Close asks the app to quit, so it can still offer to save your work.");
+        w::page_head(ui, "Running apps", "Biggest memory users first. Slow down lets everything else go first. Close asks the app to quit, so it can still offer to save your work.");
         w::status(ui, &self.running.status, w::STRONG, t.ink, 14.0, 0.0);
         ui.add_space(20.0);
 
-        // The name gets three parts of the free width, and the bar two.
-        let flexible = ui.available_width() - w::SCROLL_MARGIN - 40.0 - 44.0 - MEMORY - CPU - ACTION;
-        let (name_width, bar_width) = (flexible * 0.6, flexible * 0.4);
+        // The name gets three parts of the free width, and the bar two. In a small window, the name needs all of it.
+        let flexible = ui.available_width() - w::SCROLL_MARGIN - 40.0 - 44.0 - MEMORY - CPU - PACE - ACTION;
+        let (name_width, bar_width) = if flexible < 280.0 { (flexible, 0.0) } else { (flexible * 0.6, flexible * 0.4) };
 
         let head = w::block(ui, 17.0);
         let right = head.right() - w::SCROLL_MARGIN - 20.0;
+        let memory_head = match bar_width {
+            0.0 => (Align2::RIGHT_CENTER, right - ACTION - PACE - CPU, "Memory"),
+            _ => (Align2::LEFT_CENTER, head.left() + 64.0 + name_width, "Memory"),
+        };
         for (anchor, x, text) in [
             (Align2::LEFT_CENTER, head.left() + 20.0, "App"),
-            (Align2::LEFT_CENTER, head.left() + 64.0 + name_width, "Memory"),
-            (Align2::RIGHT_CENTER, right - ACTION, "CPU"),
+            memory_head,
+            (Align2::RIGHT_CENTER, right - ACTION - PACE, "CPU"),
         ] {
             let text = w::one_line(ui, text, w::SMALL, t.muted, 200.0);
             w::put(ui, anchor, pos2(x, head.center().y), text);
@@ -100,7 +128,7 @@ impl App {
 
         let installed = self.vitals.as_ref().map_or(1, |v| v.memory_total.max(1));
         let largest = self.apps.first().map_or(1, |a| a.memory.max(1));
-        let (mut close, mut focused) = (None, false);
+        let (mut close, mut pace, mut focused) = (None, None, false);
         let visible = ui.available_rect_before_wrap();
         w::scroll(ui, "running", |ui| {
             let top = ui.cursor().top();
@@ -109,7 +137,7 @@ impl App {
                     let detail = if *closed {
                         "Closed".into()
                     } else {
-                        let kind = if app.can_close { "" } else { "Part of Windows or protected. " };
+                        let kind = if app.slowed { "Slowed down. " } else if app.can_close { "" } else { "Part of Windows or protected. " };
                         let count = if app.ids.len() > 1 { format!(", {} processes", app.ids.len()) } else { String::new() };
                         format!("{kind}{}{count}", app.process)
                     };
@@ -122,18 +150,27 @@ impl App {
                         continue;
                     }
                     let share = app.memory as f64 / largest as f64;
-                    w::bar(ui, area.left() + 44.0 + name_width, middle, bar_width, share)
-                        .on_hover_text(format!("{:.1}% of all memory in this PC", app.memory as f64 / installed as f64 * 100.0));
+                    if bar_width > 0.0 {
+                        w::bar(ui, area.left() + 44.0 + name_width, middle, bar_width, share)
+                            .on_hover_text(format!("{:.1}% of all memory in this PC", app.memory as f64 / installed as f64 * 100.0));
+                    }
                     let memory = w::one_line(ui, &format::size(app.memory), w::FIGURE, t.ink, MEMORY);
-                    w::put(ui, Align2::RIGHT_CENTER, pos2(area.right() - ACTION - CPU, middle), memory);
+                    w::put(ui, Align2::RIGHT_CENTER, pos2(area.right() - ACTION - PACE - CPU, middle), memory);
                     let cpu = if app.cpu < 0.0005 { "0%".into() } else { format!("{:.1}%", app.cpu * 100.0) };
                     let cpu = w::one_line(ui, &cpu, w::FIGURE, t.ink, CPU);
-                    w::put(ui, Align2::RIGHT_CENTER, pos2(area.right() - ACTION, middle), cpu);
+                    w::put(ui, Align2::RIGHT_CENTER, pos2(area.right() - ACTION - PACE, middle), cpu);
                     if app.can_close {
                         let button = w::Button::new("Close").name(format!("Close {}", app.name)).show(ui, Align2::RIGHT_CENTER, area.right_center());
                         focused |= button.has_focus();
                         if button.clicked() {
                             close = Some(app.clone());
+                        }
+                        let text = if app.slowed { "Full speed" } else { "Slow down" };
+                        let beside = pos2(button.rect.left() - 8.0, middle);
+                        let button = w::Button::new(text).name(format!("{text}: {}", app.name)).show(ui, Align2::RIGHT_CENTER, beside);
+                        focused |= button.has_focus();
+                        if button.clicked() {
+                            pace = Some(app.clone());
                         }
                     }
                 }
@@ -144,6 +181,9 @@ impl App {
         });
         if let Some(app) = close {
             self.close_app(app);
+        }
+        if let Some(app) = pace {
+            self.change_pace(app);
         }
     }
 }

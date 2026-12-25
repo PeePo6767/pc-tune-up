@@ -18,16 +18,22 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 | Page | |
 |---|---|
 | **Overview** | How much space you can get back, live memory and processor use, and what is worth a look |
-| **Cleanup** | Temporary files, crash dumps, browser caches, shader caches, npm and pip caches, the Recycle Bin |
+| **Cleanup** | Temporary files, crash dumps, shader caches, developer caches, the Recycle Bin, and the caches of browsers and apps such as Discord, Steam, Spotify, Teams and VS Code |
 | **Large files** | The 100 biggest files on your drives. It only lists them and never deletes |
-| **Startup apps** | Switches apps on or off at startup, using the same setting as Task Manager |
-| **Running apps** | Memory and processor use per app, with a polite way to close one |
+| **Drive care** | Optimizes the drive, removes replaced Windows updates, and turns off hibernation to get its space back |
+| **Startup apps** | Switches apps on or off at startup, including those from the Microsoft Store, using the same setting as Task Manager |
+| **Running apps** | Memory and processor use per app. Slow one down so everything else goes first, or ask it to close |
 | **Network** | Live speed and ping, a list of proxies you can test and switch, DNS servers with a speed test |
-| **Speed settings** | Power plan, animations, transparency, Game Mode, game capture |
+| **Speed settings** | Power plan, animations, menu delay, transparency, suggested apps, Game Mode, windowed games and game capture, one by one or all at once. Also tells you when your screen or memory runs below its full speed |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/cleanup-dark.png">
   <img alt="The Cleanup page, with sizes next to each kind of file" src="docs/cleanup-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/running-dark.png">
+  <img alt="The Running apps page, with memory and processor use, and buttons to slow down or close each app" src="docs/running-light.png">
 </picture>
 
 ## How it stays safe
@@ -35,7 +41,9 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 - Nothing is deleted until you confirm a list of what will go. Deleted files do not go to the Recycle Bin.
 - Temporary files are only removed after 7 days without use. Files in use are skipped.
 - It never follows links to other folders, and refuses to empty Windows, Documents, Desktop, Downloads and similar folders, even if a setting points there.
-- A browser's cache is left alone while that browser is open.
+- The cache of a browser or app is left alone while it is open. Sign-ins, messages and settings are kept in other folders, which are never touched.
+- "Use fastest settings" notes your own settings first, so you can put them back later.
+- Drive care uses the tools that come with Windows (`defrag`, `DISM` and `powercfg`), and asks before it removes anything.
 - Proxies and DNS servers are tested before they are switched on, because a dead one stops websites from loading.
 - It runs without administrator rights and asks only when a change needs them.
 
@@ -49,7 +57,7 @@ There is no telemetry and no account. The app uses the network only on the Netwo
 - lookups of `www.microsoft.com` when you test or change DNS servers
 - a small page from `microsoft.com` or `msftconnecttest.com`, loaded through a proxy when you test it or turn it on
 
-Your proxy list is a text file in `%APPDATA%\PC Tune-Up`. Proxy passwords are never stored. SOCKS proxies are not supported.
+Your proxy list and the settings to put back are text files in `%APPDATA%\PC Tune-Up`. Proxy passwords are never stored. SOCKS proxies are not supported.
 
 ## Build it yourself
 
@@ -69,9 +77,11 @@ The checks work on dummy files and a made-up registry key and network connection
 | `src/cleaner.rs` | What can be cleaned, and the rules that protect everything else |
 | `src/startup.rs` | Startup apps |
 | `src/system.rs` | Memory, processor, disk and running apps |
+| `src/care.rs` | Drive optimization, replaced updates and hibernation |
+| `src/hardware.rs` | Screen and memory speed |
 | `src/files.rs` | Large files |
 | `src/network.rs`, `src/proxy.rs` | Connection, DNS and proxies |
-| `src/settings.rs` | Power plans and Windows settings |
+| `src/settings.rs` | Power plans, Windows settings, and putting them back |
 | `src/advisor.rs` | Decides what the Overview says |
 | `src/ui/` | The window, with one file per page |
 

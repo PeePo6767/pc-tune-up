@@ -2,10 +2,12 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, FILETIME, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, FILETIME, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, SYSTEMTIME, WPARAM};
 use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::Storage::FileSystem::{FileTimeToLocalFileTime, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
@@ -13,7 +15,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken, WaitForSingleObject};
 use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::UI::Shell::{
-    KF_FLAG_DONT_VERIFY, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
+    FOLDERID_System, KF_FLAG_DONT_VERIFY, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -70,15 +72,17 @@ pub const FILETIME_PER_DAY: u64 = 24 * 60 * 60 * 10_000_000;
 /// A date the way this PC writes them.
 pub fn short_date(filetime: u64) -> String {
     let utc = FILETIME { dwLowDateTime: filetime as u32, dwHighDateTime: (filetime >> 32) as u32 };
-    let (mut local, mut parts) = (FILETIME::default(), Default::default());
+    let (mut local, mut parts) = (FILETIME::default(), SYSTEMTIME::default());
+    // SAFETY: every pointer is to a local that outlives the call.
+    let known = unsafe { FileTimeToLocalFileTime(&utc, &mut local).is_ok() && FileTimeToSystemTime(&local, &mut parts).is_ok() };
+    if known { date_text(&parts) } else { String::new() }
+}
+
+/// The same for a date in parts. Empty when there is no such day.
+pub fn date_text(parts: &SYSTEMTIME) -> String {
     let mut buffer = [0u16; 80];
     // SAFETY: every pointer is to a local that outlives the call.
-    unsafe {
-        if FileTimeToLocalFileTime(&utc, &mut local).is_err() || FileTimeToSystemTime(&local, &mut parts).is_err() {
-            return String::new();
-        }
-        GetDateFormatEx(PCWSTR::null(), DATE_SHORTDATE, Some(&parts), PCWSTR::null(), Some(&mut buffer), PCWSTR::null());
-    }
+    unsafe { GetDateFormatEx(PCWSTR::null(), DATE_SHORTDATE, Some(parts), PCWSTR::null(), Some(&mut buffer), PCWSTR::null()); }
     text(&buffer)
 }
 
@@ -178,8 +182,27 @@ pub fn start_as_admin(arguments: &str) -> Result<Started, String> {
     start(w!("runas"), &me.to_string_lossy(), arguments)
 }
 
+/// Makes one change that needs administrator rights: `here` when the app has them, or else in a copy of the app
+/// that gets `flag` and the arguments, and exits when done. Returns the exit code, or None when the user said no.
+pub fn as_admin(flag: &str, arguments: &[String], here: fn(&[String]) -> i32) -> Result<Option<i32>, String> {
+    if is_elevated() {
+        return Ok(Some(here(arguments)));
+    }
+    Ok(match start_as_admin(&format!("{flag} {}", arguments.join(" ")))? {
+        Started::Refused => None,
+        Started::Yes(process) => Some(process.map_or(-1, |p| wait(&p) as i32)),
+    })
+}
+
+/// Runs a tool that comes with Windows, without a window. Returns its exit code, or None if it could not run.
+pub fn run_tool(name: &str, arguments: &[String]) -> Option<i32> {
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let tool = known_folder(&FOLDERID_System)?.join(name);
+    Command::new(tool).args(arguments).creation_flags(NO_WINDOW).output().ok()?.status.code()
+}
+
 /// Waits for a program to end and returns its exit code.
-pub fn wait(process: &Owned) -> u32 {
+fn wait(process: &Owned) -> u32 {
     let mut code = u32::MAX;
     // SAFETY: the handle is open for as long as `process` lives.
     unsafe {

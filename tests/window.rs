@@ -2,6 +2,10 @@
 
 mod common;
 
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Mode, Sandbox, StandIn, TestKey, dead_address};
@@ -9,11 +13,16 @@ use egui::{Key, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pc_tune_up::advisor::Page;
+use pc_tune_up::care::{DriveCare, Job};
 use pc_tune_up::cleaner::{CleanPath, CleanTarget};
 use pc_tune_up::proxy::{ProxyState, ProxyStore, WindowsProxy};
-use pc_tune_up::services::Services;
+use pc_tune_up::services::{Checkup, Reading, Services};
+use pc_tune_up::settings::{Switches, Tweak};
 use pc_tune_up::startup::StartupManager;
+use pc_tune_up::system::{ProcessMonitor, Vitals};
 use pc_tune_up::ui::App;
+use pc_tune_up::win;
+use windows::Win32::UI::Shell::FOLDERID_System;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
 
@@ -27,6 +36,8 @@ fn harmless(sandbox: &Sandbox, key: &TestKey) -> Services {
         proxy: WindowsProxy { connection: Some(TEST_CONNECTION.into()) },
         proxies: ProxyStore::open(&sandbox.path("proxies.txt")),
         clean_targets: Vec::new(),
+        switches: Switches { read: |_| true, write: |_, _| Err("Not in a test.".into()), before: sandbox.path("before.txt") },
+        care: |_| Err("Not in a test.".into()),
         ..Services::real()
     }
 }
@@ -86,6 +97,7 @@ fn every_page_opens_from_the_menu() {
     wait_for(&mut window, "Memory in use");
     for (name, sign) in [
         ("Cleanup", "Choose what to remove."),
+        ("Drive care", "Optimize drive"),
         ("Startup apps", "No apps start with Windows"),
         ("Running apps", "Biggest memory users first."),
         ("Network", "DNS server"),
@@ -94,7 +106,7 @@ fn every_page_opens_from_the_menu() {
         ("Overview", "Processor in use"),
     ] {
         click(&mut window, Role::Tab, name);
-        assert!(shows(&window, sign), "{name} should show '{sign}'");
+        wait(&mut window, &format!("{name} to show '{sign}'"), |w| shows(w, sign));
         if name == "Large files" {
             press(&mut window, "Stop"); // no need to go through every drive
             wait_for(&mut window, "Stopped.");
@@ -172,6 +184,125 @@ fn cleaning_up_asks_first_and_deletes_only_what_is_ticked() {
     press(&mut window, "Delete files");
     wait_for(&mut window, "Freed 3 KB.");
     assert!(!junk.exists() && keep.exists(), "only what was ticked is deleted");
+}
+
+#[test]
+fn hibernation_is_turned_off_only_after_a_yes() {
+    static OFF: AtomicBool = AtomicBool::new(false);
+    static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+    static ALLOWED: AtomicBool = AtomicBool::new(false);
+    let (sandbox, key) = (Sandbox::new("care"), TestKey::new("care"));
+    let mut services = harmless(&sandbox, &key);
+    services.check = || {
+        let hibernation = if OFF.load(SeqCst) { 0 } else { 6 << 30 };
+        Checkup { drive: DriveCare { drive: "C:".into(), can_hibernate: true, hibernation, ..Default::default() }, ..Default::default() }
+    };
+    services.care = |job| {
+        JOBS.lock().unwrap().push(job);
+        let allowed = ALLOWED.load(SeqCst);
+        if allowed && job != Job::Optimize {
+            OFF.store(job == Job::HibernationOff, SeqCst);
+        }
+        Ok(allowed)
+    };
+    let jobs = || JOBS.lock().unwrap().clone();
+    let mut window = open(services);
+    window.state_mut().go(Page::Care);
+    wait_for(&mut window, "Keeps 6.0 GB of C:");
+
+    click(&mut window, Role::Switch, "Hibernation");
+    assert!(shows(&window, "Turn off hibernation?"));
+    press(&mut window, "Cancel");
+    assert!(jobs().is_empty() && is_on(&window, "Hibernation"), "Cancel starts nothing");
+
+    click(&mut window, Role::Switch, "Hibernation");
+    press(&mut window, "Turn it off");
+    wait_for(&mut window, "Nothing was changed, because Windows did not get permission.");
+    assert!(is_on(&window, "Hibernation"), "a no to the Windows prompt leaves it on");
+
+    ALLOWED.store(true, SeqCst);
+    click(&mut window, Role::Switch, "Hibernation");
+    press(&mut window, "Turn it off");
+    wait_for(&mut window, "Hibernation is off. That freed 6.0 GB.");
+    assert!(!is_on(&window, "Hibernation"));
+    click(&mut window, Role::Switch, "Hibernation");
+    wait_for(&mut window, "Hibernation is on.");
+    assert!(is_on(&window, "Hibernation") && jobs() == [Job::HibernationOff, Job::HibernationOff, Job::HibernationOn]);
+
+    press(&mut window, "Optimize now");
+    wait_for(&mut window, "Drive C: is optimized.");
+    press(&mut window, "Remove them");
+    assert!(shows(&window, "Remove replaced Windows updates?"));
+    press(&mut window, "Cancel");
+    assert_eq!(jobs().last(), Some(&Job::Optimize), "removing updates asks first too");
+}
+
+#[test]
+fn the_fastest_settings_come_with_a_way_back() {
+    static ON: Mutex<Vec<Tweak>> = Mutex::new(Vec::new());
+    let (sandbox, key) = (Sandbox::new("speed"), TestKey::new("speed"));
+    let start = [Tweak::Animations, Tweak::Transparency, Tweak::GameMode];
+    ON.lock().unwrap().extend(start);
+    let mut services = harmless(&sandbox, &key);
+    services.switches.read = |t| ON.lock().unwrap().contains(&t);
+    services.switches.write = |t, on| {
+        let mut all = ON.lock().unwrap();
+        all.retain(|x| *x != t);
+        all.extend(on.then_some(t));
+        Ok(())
+    };
+    let mut window = open(services);
+    window.state_mut().go(Page::Settings);
+    wait_for(&mut window, "Use fastest settings");
+    assert!(!shows(&window, "Put them back"));
+    press(&mut window, "Use fastest settings");
+    assert!(shows(&window, "Window animations: off") && !shows(&window, "Game Mode: on"), "lists what would change, and nothing else");
+    press(&mut window, "Cancel");
+    assert_eq!(ON.lock().unwrap().as_slice(), start, "Cancel changes nothing");
+
+    press(&mut window, "Use fastest settings");
+    press(&mut window, "Change them");
+    wait_for(&mut window, "Every switch below is already in its fastest position.");
+    assert!(!is_on(&window, "Window animations") && is_on(&window, "Game Mode"));
+    press(&mut window, "Put them back");
+    wait(&mut window, "the old settings", |w| is_on(w, "Window animations") && !shows(w, "Put them back"));
+    let now = ON.lock().unwrap().clone();
+    assert!(now.len() == start.len() && start.iter().all(|t| now.contains(t)), "everything is as it was");
+}
+
+#[test]
+fn an_app_can_be_slowed_down_from_the_list() {
+    let (sandbox, key) = (Sandbox::new("list"), TestKey::new("list"));
+    let copy = sandbox.path("pctuneup-list.exe");
+    std::fs::copy(win::known_folder(&FOLDERID_System).unwrap().join("ping.exe"), &copy).unwrap();
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let mut dummy = Command::new(&copy).args(["-n", "60", "127.0.0.1"]).creation_flags(NO_WINDOW).stdout(Stdio::null()).spawn().unwrap();
+    // Only the stand-in is on the list, so nothing else can be clicked.
+    let look = || {
+        let mut apps = ProcessMonitor::default().read();
+        apps.retain(|a| a.process == "pctuneup-list");
+        apps
+    };
+    let services = Services { read: Arc::new(move || Reading { vitals: Vitals::read(), cpu: 0.0, apps: look() }), ..harmless(&sandbox, &key) };
+    let mut window = open(services);
+    window.state_mut().go(Page::Running);
+    wait_for(&mut window, "Slow down: ");
+    let name = look()[0].name.clone();
+    press(&mut window, &format!("Slow down: {name}"));
+    let slowed = look()[0].slowed;
+    wait_for(&mut window, "Slowed down. pctuneup-list");
+    press(&mut window, &format!("Full speed: {name}"));
+    let back = !look()[0].slowed;
+    wait_for(&mut window, "runs at full speed again.");
+    dummy.kill().unwrap();
+    dummy.wait().unwrap();
+    for _ in 0..50 {
+        if std::fs::remove_file(&copy).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(slowed && back);
 }
 
 fn forget_test_connection() {

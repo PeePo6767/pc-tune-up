@@ -411,8 +411,7 @@ pub fn menu_item(ui: &mut Ui, rect: Rect, symbol: &str, text: &str, selected: bo
 }
 
 /// A row with a button on the right, for actions that need a sentence of explanation.
-pub fn action_row(ui: &mut Ui, first: bool, name: &str, detail: &str, action: &str) -> bool {
-    let button = Button::new(action);
+pub fn action_row(ui: &mut Ui, first: bool, name: &str, detail: &str, button: Button) -> bool {
     let width = button.size(ui).x;
     let stack = Stack::new(ui, name, detail, ui.available_width() - width - 24.0);
     let area = row(ui, first, 12.0, stack.height().max(button.size(ui).y));
@@ -421,11 +420,18 @@ pub fn action_row(ui: &mut Ui, first: bool, name: &str, detail: &str, action: &s
 }
 
 /// A row with a switch on the right. Returns true when the user flips it.
-pub fn switch_row(ui: &mut Ui, first: bool, name: &str, detail: &str, on: bool) -> bool {
+pub fn switch_row(ui: &mut Ui, first: bool, name: &str, detail: &str, on: bool, enabled: bool) -> bool {
     let stack = Stack::new(ui, name, detail, ui.available_width() - SWITCH_WIDTH - 24.0);
     let area = row(ui, first, 12.0, stack.height());
     stack.show(ui, area.left(), area.center().y);
-    switch(ui, area.right(), area.center().y, on, true, name)
+    switch(ui, area.right(), area.center().y, on, enabled, name)
+}
+
+/// A row that only tells something.
+pub fn text_row(ui: &mut Ui, first: bool, name: &str, detail: &str) {
+    let stack = Stack::new(ui, name, detail, ui.available_width());
+    let area = row(ui, first, 12.0, stack.height());
+    stack.show(ui, area.left(), area.center().y);
 }
 
 /// A sentence next to a button, under a list.

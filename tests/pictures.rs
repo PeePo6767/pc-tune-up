@@ -10,9 +10,12 @@ use std::time::{Duration, Instant};
 use common::{Sandbox, TestKey};
 use egui_kittest::Harness;
 use pc_tune_up::advisor::Page;
+use pc_tune_up::care::DriveCare;
 use pc_tune_up::cleaner::{self, CleanResult, CleanTarget};
+use pc_tune_up::hardware::{Hardware, MemorySpeed, Screen};
 use pc_tune_up::proxy::ProxyStore;
-use pc_tune_up::services::{Reading, Services};
+use pc_tune_up::services::{Checkup, Reading, Services};
+use pc_tune_up::settings::{Switches, Tweak};
 use pc_tune_up::startup::StartupManager;
 use pc_tune_up::system::{ProcessId, RunningApp, Vitals};
 use pc_tune_up::ui::App;
@@ -63,7 +66,7 @@ fn demo(sandbox: &Sandbox, key: &TestKey) -> Services {
     clean_targets.retain(|t| ["temp", "reports", "bin"].contains(&t.id.as_str()));
     clean_targets.extend([
         target("web", "Browser cache", "Saved copies of web pages. Passwords, history and sign-ins are not touched.", true),
-        target("dev", "npm and pip download caches", "Packages are downloaded again the next time a project needs them.", false),
+        target("dev", "Developer caches", "Kept by npm, pip, Yarn, NuGet, Go and Cargo, and downloaded or built again when a project needs them.", false),
         target("shaders", "Graphics shader cache", "Can grow very large. Games rebuild it, so they may stutter the first time you play again.", false),
     ]);
     Services {
@@ -82,6 +85,19 @@ fn demo(sandbox: &Sandbox, key: &TestKey) -> Services {
             };
             CleanResult { bytes, files: 100, ..Default::default() }
         },
+        switches: Switches { read: |t| t != Tweak::WindowedGames, write: |_, _| Ok(()), before: sandbox.path("before.txt") },
+        check: || Checkup {
+            drive: DriveCare {
+                drive: "C:".into(),
+                solid_state: Some(true),
+                can_hibernate: true,
+                hibernation: 6 * GB + 400 * MB,
+                ..Default::default()
+            },
+            hardware: Hardware { screens: vec![Screen { now: 60, best: 144 }], memory: Some(MemorySpeed { now: 3200, rated: 3200 }) },
+            saving_power: false,
+        },
+        care: |_| Ok(false),
         ..Services::real()
     }
 }
@@ -120,6 +136,7 @@ fn app(process: &str, name: &str, icon: &str, megabytes: u64, cpu: f64, count: u
         process: process.into(),
         name: name.into(),
         can_close: path.is_some(),
+        slowed: process == "notepad",
         path,
         memory: megabytes * MB,
         cpu,

@@ -108,7 +108,7 @@ impl App {
                 }
             });
             ui.add_space(16.0);
-            open_settings = w::footnote(ui, "Apps from the Microsoft Store are managed in Windows settings.", "Open Startup settings");
+            open_settings = w::footnote(ui, "These are the same switches as in Windows settings and Task Manager.", "Open Startup settings");
             ui.add_space(24.0);
         });
         if let Some(index) = flipped {

@@ -1,5 +1,6 @@
 //! The window: the menu on the left, one page on the right, and questions on top.
 
+mod care;
 mod chart;
 mod cleanup;
 mod icons;
@@ -22,7 +23,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 
 use crate::advisor::Page;
-use crate::services::{Reading, Services};
+use crate::services::{Checkup, Reading, Services};
 use crate::system::{RunningApp, Vitals};
 use crate::win::{self, Started};
 use chart::History;
@@ -38,10 +39,11 @@ const MISSING_SYMBOL: &str = "\u{E7BA}";
 const FILE_SYMBOL: &str = "\u{E8A5}";
 
 /// Page, symbol, name, and the distance to the next one.
-const MENU: [(Page, &str, &str, f32); 7] = [
+const MENU: [(Page, &str, &str, f32); 8] = [
     (Page::Overview, "\u{EC4A}", "Overview", 16.0),
     (Page::Cleanup, "\u{E74D}", "Cleanup", 2.0),
-    (Page::Large, "\u{E8B7}", "Large files", 16.0),
+    (Page::Large, "\u{E8B7}", "Large files", 2.0),
+    (Page::Care, "\u{EDA2}", "Drive care", 16.0),
     (Page::Startup, "\u{E7E8}", "Startup apps", 2.0),
     (Page::Running, "\u{E71D}", "Running apps", 16.0),
     (Page::Network, "\u{E774}", "Network", 2.0),
@@ -76,9 +78,11 @@ pub struct App {
     cpu: f64,
     sampling: bool,
     next_sample: Instant,
+    checkup: Option<Checkup>,
 
     cleanup: cleanup::Cleanup,
     large: large::Large,
+    care: care::Care,
     startup: startup::Startup,
     running: running::Running,
     network: network::Network,
@@ -126,13 +130,16 @@ impl App {
             cpu: 0.0,
             sampling: false,
             next_sample: Instant::now(),
+            checkup: None,
             large: Default::default(),
+            care: Default::default(),
             startup: Default::default(),
             running: Default::default(),
             network: Default::default(),
             settings: Default::default(),
         };
         app.load_startup();
+        app.load_checkup();
         app.scan();
         Some(app)
     }
@@ -194,14 +201,18 @@ impl App {
     }
 
     fn sample(&mut self) {
-        if self.sampling {
-            return;
+        if !self.sampling {
+            self.sampling = true;
+            self.sample_then(|app| app.sampling = false);
         }
-        self.sampling = true;
+    }
+
+    /// Looks at the PC again, whatever else is going on, and then runs `then`.
+    fn sample_then(&self, then: impl FnOnce(&mut App) + Send + 'static) {
         let read = self.pc.read.clone();
         self.spawn(move || read(), |app, reading| {
-            app.sampling = false;
             app.show_reading(reading);
+            then(app);
         });
     }
 
@@ -217,7 +228,7 @@ impl App {
 
     /// Whether something is still on its way that will change the picture.
     pub fn is_settling(&self) -> bool {
-        self.icons.is_loading() || self.cleanup.found().is_none() || self.vitals.is_none()
+        self.icons.is_loading() || self.cleanup.found().is_none() || self.vitals.is_none() || self.checkup.is_none()
     }
 
     // ---- Moving around ---------------------------------------------------------------------
@@ -235,6 +246,7 @@ impl App {
             Page::Network => self.open_network(),
             Page::Cleanup => self.scan(),
             Page::Large => self.open_large(),
+            Page::Care => self.load_checkup(),
             Page::Overview => {}
         }
     }
@@ -254,6 +266,7 @@ impl App {
                 Page::Overview => self.show_overview(ui),
                 Page::Cleanup => self.show_cleanup(ui),
                 Page::Large => self.show_large(ui),
+                Page::Care => self.show_care(ui),
                 Page::Startup => self.show_startup(ui),
                 Page::Running => self.show_running(ui),
                 Page::Network => self.show_network(ui),

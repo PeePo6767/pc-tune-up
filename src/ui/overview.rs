@@ -9,9 +9,12 @@ use crate::format;
 
 impl App {
     pub(super) fn show_overview(&mut self, ui: &mut Ui) {
-        let findings = self.vitals.as_ref().map(|v| advisor::review(v, &self.apps, self.startup.count_on())).unwrap_or_default();
+        let findings = match (&self.vitals, &self.checkup) {
+            (Some(v), Some(checkup)) => advisor::review(v, &self.apps, self.startup.count_on(), checkup),
+            _ => Vec::new(),
+        };
         let headline = match self.cleanup.found() {
-            Some((junk, shaders)) if self.vitals.is_some() => advisor::summarize(findings.len(), junk, shaders),
+            Some((junk, shaders)) if self.vitals.is_some() && self.checkup.is_some() => advisor::summarize(findings.len(), junk, shaders),
             _ => Headline { title: "Checking this PC".into(), detail: "Looking for files that can go...".into(), offers_cleanup: false },
         };
         let mut go = None;

@@ -1,19 +1,16 @@
 //! The connection this PC uses, its speed and ping, and DNS servers.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE};
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKET_ADDRESS};
-use windows::Win32::UI::Shell::FOLDERID_System;
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
 
-use crate::win::{self, Started};
+use crate::win;
 
 /// The adapter this PC uses to reach the internet.
 #[derive(Clone, Default, Debug)]
@@ -279,16 +276,10 @@ pub fn dns_commands(index: u32, index6: u32, v4: &[IpAddr], v6: &[IpAddr]) -> Ve
 pub fn apply_dns(link: &Connection, choice: &DnsChoice) -> Result<bool, String> {
     let pack = |servers: &[String]| if servers.is_empty() { "auto".to_owned() } else { servers.join(",") };
     let arguments = [link.index.to_string(), link.index6.to_string(), pack(&choice.v4), pack(&choice.v6)];
-    let code = if win::is_elevated() {
-        set_dns_from_arguments(&arguments) as u32
-    } else {
-        match win::start_as_admin(&format!("{SET_DNS} {}", arguments.join(" ")))? {
-            Started::Refused => return Ok(false),
-            Started::Yes(process) => process.map_or(u32::MAX, |p| win::wait(&p)),
-        }
-    };
-    if code != 0 {
-        return Err("The change was refused.".into());
+    match win::as_admin(SET_DNS, &arguments, set_dns_from_arguments)? {
+        None => return Ok(false),
+        Some(0) => {}
+        Some(_) => return Err("The change was refused.".into()),
     }
     flush_dns();
     Ok(true)
@@ -306,16 +297,14 @@ pub fn set_dns_from_arguments(arguments: &[String]) -> i32 {
     };
     let (Some(index), Some(index6), Some(v4), Some(v6)) = parsed else { return 2 };
     let all_right = v4.iter().all(IpAddr::is_ipv4) && v6.iter().all(IpAddr::is_ipv6);
-    let Some(system) = win::known_folder(&FOLDERID_System).filter(|_| all_right) else { return 2 };
-
-    const NO_WINDOW: u32 = 0x0800_0000;
-    for command in dns_commands(index, index6, &v4, &v6) {
-        let done = Command::new(system.join("netsh.exe")).args(command.split(' ')).creation_flags(NO_WINDOW).output();
-        if !done.is_ok_and(|d| d.status.success()) {
-            return 1;
-        }
+    if !all_right {
+        return 2;
     }
-    0
+    let refused = dns_commands(index, index6, &v4, &v6).iter().any(|command| {
+        let arguments: Vec<String> = command.split(' ').map(String::from).collect();
+        win::run_tool("netsh.exe", &arguments) != Some(0)
+    });
+    refused as i32
 }
 
 pub fn flush_dns() -> bool {
