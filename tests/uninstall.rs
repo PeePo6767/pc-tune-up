@@ -313,12 +313,12 @@ fn nothing_important_can_be_removed() {
     for path in [r"Software\Microsoft\Windows\CurrentVersion\Policies", r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", r"Software\Demo", r"SYSTEM\CurrentControlSet\Control"] {
         assert!(!fence.allows(&Trace::Value(Hive::Machine, path.into(), "x".into())), "values in {path} must stay");
     }
-    // Every service that Windows runs from its own folder, however that is written.
+    // Every service that Windows runs from its own folder, however that is written. C:\WindowsAzure, for one, is not that folder.
     let services = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(SERVICES).unwrap();
     let is_own = |name: &String| {
         let program = services.open_subkey(name).and_then(|k| k.get_value::<String, _>("ImagePath")).unwrap_or_default().to_lowercase();
         let program = program.trim_start_matches(['"', '\\', '?']);
-        ["%systemroot%", "systemroot", "system32", "c:\\windows", "%windir%"].iter().any(|start| program.starts_with(start))
+        ["%systemroot%\\", "systemroot\\", "system32\\", "c:\\windows\\", "%windir%\\"].iter().any(|start| program.starts_with(start))
     };
     let own: Vec<String> = services.enum_keys().flatten().filter(is_own).collect();
     assert!(own.len() > 100);

@@ -26,8 +26,13 @@ jobs:
             target
           key: rust-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
       - name: Run the checks
-        shell: powershell
-        run: ./build.ps1 -Test
+        shell: bash
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1 -Test 2>&1 | tee checks.txt || {
+            # Shows why on the page of this run, which can be read without signing in.
+            awk '/panicked at/ {n = 4; printf "::error::"} n > 0 {printf "%s%%0A", $0; if (--n == 0) print ""}' checks.txt
+            exit 1
+          }
       - name: Build
         shell: powershell
         run: ./build.ps1

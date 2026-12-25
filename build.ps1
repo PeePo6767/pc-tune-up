@@ -6,7 +6,7 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw 'Rust is not
 
 $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
 if ($Test) {
-    cargo test --locked --manifest-path $manifest
+    cargo test --locked --no-fail-fast --manifest-path $manifest
     exit $LASTEXITCODE
 }
 if ($Screenshots) {
