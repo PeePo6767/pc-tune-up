@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use egui::{Align2, Rect, Ui, pos2};
 
+use super::pictures::{Picture, Subject};
+use super::scene::Stage;
 use super::theme::theme;
 use super::{App, WINDOWS_SYMBOL, widgets as w};
 use crate::format;
@@ -25,6 +27,9 @@ pub struct Running {
     /// How each process ran before this app slowed it down.
     before: Vec<Pace>,
 }
+
+/// How many apps get a line in the picture.
+const WAVES: usize = 13;
 
 impl App {
     /// Rows never move under the pointer: that could put a different app's Close button there.
@@ -101,30 +106,37 @@ impl App {
         const ACTION: f32 = 88.0;
         const PACE: f32 = 96.0;
         let t = theme(ui);
-        ui.add_space(4.0);
-        w::page_head(ui, "Running apps", "Biggest memory users first. Slow down lets everything else go first. Close asks the app to quit, so it can still offer to save your work.");
-        w::status(ui, &self.running.status, w::STRONG, t.ink, 14.0, 0.0);
-        ui.add_space(20.0);
+        let rows: Vec<&AppRow> = self.running.rows.iter().filter(|r| !r.closed).take(WAVES).collect();
+        let most = rows.iter().map(|r| r.app.memory).max().unwrap_or(1).max(1);
+        // The higher a line, the more memory. The busier, the more color.
+        let heights = rows.iter().map(|r| (r.app.memory as f64 / most as f64).powf(0.6) as f32);
+        let heat = rows.iter().map(|r| (r.app.cpu * 12.0).min(1.0) as f32);
+        self.scene.show_stage(ui, &Stage {
+            title: "Running apps",
+            lead: "Biggest memory users first. Slow down lets everything else go first. Close asks the app to quit, so it can still offer to save your work.",
+            news: &self.running.status,
+            picture: Picture::new(Subject::Waves).parts(heights.chain(heat)),
+            margin: w::SCROLL_MARGIN,
+        }, |i| rows.get(i).map(|r| format!("{}, {}", r.app.name, format::size(r.app.memory))));
 
         // The name gets three parts of the free width, and the bar two. In a small window, the name needs all of it.
         let flexible = ui.available_width() - w::SCROLL_MARGIN - 40.0 - 44.0 - MEMORY - CPU - PACE - ACTION;
         let (name_width, bar_width) = if flexible < 280.0 { (flexible, 0.0) } else { (flexible * 0.6, flexible * 0.4) };
 
-        let head = w::block(ui, 17.0);
-        let right = head.right() - w::SCROLL_MARGIN - 20.0;
+        let head = w::shelf(ui, 34.0);
+        let right = head.right();
         let memory_head = match bar_width {
             0.0 => (Align2::RIGHT_CENTER, right - ACTION - PACE - CPU, "Memory"),
-            _ => (Align2::LEFT_CENTER, head.left() + 64.0 + name_width, "Memory"),
+            _ => (Align2::LEFT_CENTER, head.left() + 44.0 + name_width, "Memory"),
         };
         for (anchor, x, text) in [
-            (Align2::LEFT_CENTER, head.left() + 20.0, "App"),
+            (Align2::LEFT_CENTER, head.left(), "App"),
             memory_head,
             (Align2::RIGHT_CENTER, right - ACTION - PACE, "CPU"),
         ] {
             let text = w::one_line(ui, text, w::SMALL, t.muted, 200.0);
             w::put(ui, anchor, pos2(x, head.center().y), text);
         }
-        ui.add_space(8.0);
 
         let installed = self.vitals.as_ref().map_or(1, |v| v.memory_total.max(1));
         let largest = self.apps.first().map_or(1, |a| a.memory.max(1));

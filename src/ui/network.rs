@@ -3,6 +3,9 @@
 use egui::{Align2, Key, Rect, Ui, pos2, vec2};
 
 use super::chart::History;
+use super::pictures::{Picture, Subject};
+use super::scene::Stage;
+use super::speed::SpeedPage;
 use super::theme::theme;
 use super::{App, Meter, show_meters, widgets as w};
 use crate::format;
@@ -62,6 +65,8 @@ pub struct Network {
     skip_status: String,
 
     fix_status: String,
+
+    pub speed: SpeedPage,
 }
 
 impl Default for Network {
@@ -92,11 +97,20 @@ impl Default for Network {
             skip_focused: false,
             skip_status: String::new(),
             fix_status: String::new(),
+            speed: SpeedPage::default(),
         }
     }
 }
 
 impl Network {
+    pub fn is_online(&self) -> bool {
+        self.connected().is_some()
+    }
+
+    pub fn uses_proxy(&self) -> bool {
+        self.state.as_ref().is_some_and(|s| s.on)
+    }
+
     fn connected(&self) -> Option<&Connection> {
         self.link.as_ref()?.as_ref()
     }
@@ -124,6 +138,7 @@ impl Network {
 impl App {
     pub(super) fn open_network(&mut self) {
         self.network.last = None;
+        self.network.speed.put_away();
         self.refresh_proxies();
         self.spawn(Connection::read, |app, link| {
             app.network.set_link(link);
@@ -414,8 +429,18 @@ impl App {
 
     pub(super) fn show_network(&mut self, ui: &mut Ui) {
         w::scroll(ui, "network", |ui| {
-            ui.add_space(4.0);
-            self.show_connection(ui);
+            if self.network.speed.is_open {
+                self.show_dial(ui);
+            } else {
+                self.show_connection(ui);
+            }
+            self.show_speed_row(ui);
+            ui.add_space(10.0);
+            if self.network.speed.is_open {
+                self.show_speeds(ui);
+            } else {
+                self.show_traffic(ui);
+            }
             self.show_proxies(ui);
             self.show_dns(ui);
             self.show_fixes(ui);
@@ -423,7 +448,7 @@ impl App {
         });
     }
 
-    fn show_connection(&self, ui: &mut Ui) {
+    fn show_connection(&mut self, ui: &mut Ui) {
         let n = &self.network;
         let (title, lead) = match &n.link {
             None => ("Network".to_owned(), " ".to_owned()),
@@ -442,13 +467,18 @@ impl App {
                 (format!("Connected by {kind}"), lead)
             }
         };
-        w::page_head(ui, &title, &lead);
-        ui.add_space(20.0);
+        let picture = Picture::new(Subject::Globe).shares(if n.is_online() { 1.0 } else { 0.0 }, 0.0);
+        self.scene.show_stage(ui, &Stage { title: &title, lead: &lead, news: "", picture, margin: 0.0 }, |_| None);
+    }
+
+    /// What all apps together are doing right now.
+    fn show_traffic(&self, ui: &mut Ui) {
+        let n = &self.network;
         let all = "All apps together";
         show_meters(ui, &[
-            Meter { name: "Downloading", value: &n.down_now, history: &n.down, format: format::speed, detail: all },
-            Meter { name: "Uploading", value: &n.up_now, history: &n.up, format: format::speed, detail: all },
-            Meter { name: "Ping", value: &n.ping_now, history: &n.ping, format: |ms| format!("{ms:.0} ms"), detail: &n.ping_detail },
+            Meter { name: "Downloading", value: &n.down_now, history: &n.down, format: format::speed, detail: all, is_active: false },
+            Meter { name: "Uploading", value: &n.up_now, history: &n.up, format: format::speed, detail: all, is_active: false },
+            Meter { name: "Ping", value: &n.ping_now, history: &n.ping, format: |ms| format!("{ms:.0} ms"), detail: &n.ping_detail, is_active: false },
         ]);
     }
 

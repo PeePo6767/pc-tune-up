@@ -28,6 +28,7 @@ const fn style(face: Face, size: f32) -> Style {
 
 pub const VERDICT: Style = style(Face::Display, 23.0);
 pub const PAGE_TITLE: Style = style(Face::Display, 26.0);
+pub const STAGE_TITLE: Style = style(Face::Display, 31.0);
 pub const SECTION: Style = style(Face::Strong, 15.0);
 pub const TOTAL: Style = style(Face::Display, 19.0);
 pub const BIG_FIGURE: Style = style(Face::Display, 26.0);
@@ -105,7 +106,7 @@ pub fn announce(response: &Response) {
 
 pub fn page_head(ui: &mut Ui, title: &str, lead: &str) {
     let t = theme(ui);
-    paragraph(ui, title, PAGE_TITLE, t.ink, f32::INFINITY);
+    paragraph(ui, title, STAGE_TITLE, t.ink, f32::INFINITY);
     ui.add_space(4.0);
     paragraph(ui, lead, LEAD, t.muted, READING_WIDTH);
 }
@@ -174,6 +175,15 @@ pub fn board<R>(ui: &mut Ui, area: Rect, id: &str, add: impl FnOnce(&mut Ui) -> 
     inside(ui, area, id, add)
 }
 
+/// A strip over a list, for the names of its columns. The picture of the page stands on it. Returns the space inside.
+pub fn shelf(ui: &mut Ui, height: f32) -> Rect {
+    let t = theme(ui);
+    let area = block(ui, height).with_max_x(ui.max_rect().right() - SCROLL_MARGIN);
+    ui.painter().rect(area, 9.0, t.field, Stroke::new(1.0, t.edge), StrokeKind::Inside);
+    ui.add_space(8.0);
+    area.shrink2(vec2(20.0, 0.0))
+}
+
 /// A panel that holds rows.
 pub fn list<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     panel(ui, Margin::symmetric(20, 0), add)
@@ -219,6 +229,15 @@ pub fn dots(ui: &Ui, area: Rect, parts: &[(f32, f32, Color32)]) {
     let mut dots = Dots::new(ui, columns * rows);
     (0..columns * rows).for_each(|i| dots.add(place(i), 1.8, colors[i / rows]));
     dots.show(ui.painter());
+}
+
+/// A size, and how it compares to the largest one in the list. Both end at `at`.
+pub fn amount(ui: &mut Ui, at: Pos2, size: Arc<Galley>, share: f32, color: Color32) {
+    const WIDTH: f32 = 75.0;
+    let top = at.y - (size.size().y + 9.0) / 2.0;
+    let bar = Rect::from_min_size(pos2(at.x - WIDTH + 1.0, top + size.size().y + 3.0), vec2(WIDTH, 5.0));
+    put(ui, Align2::RIGHT_TOP, pos2(at.x, top), size);
+    dots(ui, bar, &[(0.0, share, color)]);
 }
 
 /// The scroll bar sits in the right margin, so rows keep the same width as the column headings.

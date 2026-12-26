@@ -2,6 +2,8 @@
 
 use egui::{Align2, Rect, Ui, pos2, vec2};
 
+use super::pictures::{Picture, Subject};
+use super::scene::Stage;
 use super::theme::theme;
 use super::tide::Tide;
 use super::{App, WINDOWS_SYMBOL, widgets as w};
@@ -25,6 +27,12 @@ struct CleanRow {
     place: Place,
     /// None until the first scan has reached it.
     scan: Option<CleanResult>,
+}
+
+/// From a crumb to a mountain at about 60 GB. In steps, so it isn't rebuilt for every few files.
+fn heap_size(bytes: u64) -> f32 {
+    let size = (bytes as f64 / (60u64 << 30) as f64).powf(0.4).clamp(0.05, 1.0);
+    (size * 24.0).ceil() as f32 / 24.0
 }
 
 impl CleanRow {
@@ -200,9 +208,15 @@ impl App {
 
     pub(super) fn show_cleanup(&mut self, ui: &mut Ui) {
         let t = theme(ui);
-        ui.add_space(4.0);
-        w::page_head(ui, "Cleanup", "Choose what to remove. Your documents, photos and downloads are never included.");
-        ui.add_space(20.0);
+        let (chosen, all) = self.cleanup.chosen();
+        let share = if all == 0 { 0.0 } else { (chosen as f64 / all as f64) as f32 };
+        self.scene.show_stage(ui, &Stage {
+            title: "Cleanup",
+            lead: "Choose what to remove. Your documents, photos and downloads are never included.",
+            news: "",
+            picture: Picture::new(Subject::Heap).parts([heap_size(all)]).shares(share, 0.0).busy(self.cleanup.work != Work::Idle),
+            margin: w::SCROLL_MARGIN,
+        }, |_| Some(format!("{} of dust, {} chosen", format::size(all), format::size(chosen))));
 
         const FOOT: f32 = 110.0;
         let rest = ui.available_rect_before_wrap();
@@ -220,6 +234,7 @@ impl App {
         w::inside(ui, list, "list", |ui| {
             w::scroll(ui, "cleanup", |ui| {
                 let rows = &mut self.cleanup.rows;
+                let largest = rows.iter().filter(|r| r.place == Place::Found).map(CleanRow::bytes).max().unwrap_or(0).max(1);
                 let icons = &mut self.icons;
                 let before = ui.cursor().top();
                 let count = |rows: &[CleanRow], place| rows.iter().filter(|r| r.place == place).count();
@@ -237,7 +252,8 @@ impl App {
                             w::tile(ui, icons, area.left() + 38.0, middle, clean.target.icon.as_deref(), clean.symbol());
                             stack.show(ui, area.left() + 84.0, middle);
                             let value = w::one_line(ui, &clean.value(), w::FIGURE.sized(15.0), t.ink, VALUE);
-                            w::put(ui, Align2::RIGHT_CENTER, area.right_center(), value);
+                            let color = if clean.is_chosen() { t.accent } else { t.data };
+                            w::amount(ui, area.right_center(), value, clean.bytes() as f32 / largest as f32, color);
                         }
                     });
                 } else {

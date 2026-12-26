@@ -1,6 +1,7 @@
 //! Everything the window needs from the PC. Tests swap parts of this for harmless stand-ins.
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use crate::apps::Places;
@@ -14,6 +15,7 @@ use crate::network::Lag;
 use crate::power::Power;
 use crate::proxy::{ProxyStore, WindowsProxy};
 use crate::settings::{self, Switches};
+use crate::speedtest::{self, Progress, Speed, Trouble};
 use crate::startup::StartupManager;
 use crate::system::{CpuMeter, ProcessMonitor, RunningApp, Vitals};
 use crate::win;
@@ -41,11 +43,15 @@ impl Checkup {
     }
 }
 
+/// Measures the internet speed: takes something to stop it with, and something that hears the news.
+pub type SpeedTest = Arc<dyn Fn(&AtomicBool, &(dyn Fn(Progress) + Sync)) -> Result<Speed, Trouble> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Services {
     pub startup: StartupManager,
     pub proxy: WindowsProxy,
     pub proxies: ProxyStore,
+    pub speed: SpeedTest,
     pub read: Arc<dyn Fn() -> Reading + Send + Sync>,
     pub clean_targets: Vec<CleanTarget>,
     pub scan: fn(&CleanTarget) -> CleanResult,
@@ -75,6 +81,7 @@ impl Services {
             startup: StartupManager::default(),
             proxy: WindowsProxy::default(),
             proxies: ProxyStore::open(&ProxyStore::default_file()),
+            speed: Arc::new(|stop, progress| speedtest::measure(&speedtest::Server::default(), stop, progress)),
             read: Arc::new(move || {
                 let mut meters = meters.lock().unwrap_or_else(|e| e.into_inner());
                 Reading { vitals: Vitals::read(), cpu: meters.0.read(), apps: meters.1.read() }

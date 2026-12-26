@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Ui, pos2};
 use windows::Win32::Foundation::SYSTEMTIME;
 
-use super::settings::{Picked, show_hardware_rows, show_switches};
+use super::settings::{Picked, show_hardware_rows, show_group};
+use super::pictures::{Picture, Subject};
+use super::scene::Stage;
 use super::theme::theme;
 use super::{App, SAMPLE_EVERY, WINDOWS_SYMBOL, widgets as w};
 use crate::boost::{self, Choices, Status};
@@ -214,14 +216,17 @@ impl App {
     pub(super) fn show_gaming(&mut self, ui: &mut Ui) {
         let mut wish = None;
         w::scroll(ui, "gaming", |ui| {
-            ui.add_space(4.0);
-            w::page_head(ui, "Gaming", "Gives a game more of the PC while you play, and puts everything back afterwards. The game itself is never touched.");
             let news = match &self.gaming.status {
                 Status { game: Some(game), held, full_power, .. } => playing_text(game, held.len(), *full_power),
                 _ => self.gaming.note.clone(),
             };
-            w::status(ui, &news, w::STRONG, theme(ui).ink, 14.0, 0.0);
-            ui.add_space(20.0);
+            self.scene.show_stage(ui, &Stage {
+                title: "Gaming",
+                lead: "Gives a game more of the PC while you play, and puts everything back afterwards. The game itself is never touched.",
+                news: &news,
+                picture: Picture::new(Subject::Road).shares(if self.gaming.choices.on { 1.0 } else { 0.0 }, 0.0),
+                margin: 0.0,
+            }, |_| None);
             self.show_boost_rows(ui, &mut wish);
             self.show_games(ui, &mut wish);
             self.show_game_switches(ui, &mut wish);
@@ -338,7 +343,7 @@ impl App {
     fn show_game_switches(&mut self, ui: &mut Ui, wish: &mut Option<Wish>) {
         w::section(ui, "Windows settings for games", 32.0, 12.0);
         w::list(ui, |ui| {
-            if let Some(picked) = show_switches(ui, &self.settings, Group::Games) {
+            if let Some(picked) = show_group(ui, &self.settings, Group::Games) {
                 *wish = Some(Wish::Switches(Group::Games, picked));
             }
             if let Some(scheduling) = self.gaming.graphics.as_ref().and_then(|g| g.scheduling) {
@@ -353,7 +358,7 @@ impl App {
         if self.settings.has(Group::Nvidia) {
             w::section(ui, "NVIDIA driver", 32.0, 12.0);
             w::list(ui, |ui| {
-                if let Some(picked) = show_switches(ui, &self.settings, Group::Nvidia) {
+                if let Some(picked) = show_group(ui, &self.settings, Group::Nvidia) {
                     *wish = Some(Wish::Switches(Group::Nvidia, picked));
                 }
             });

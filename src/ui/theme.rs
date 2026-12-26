@@ -1,7 +1,7 @@
 //! Colors and fonts.
 //!
 //! Every theme is nearly one color: very dark or very pale, with thin outlines, and measurements drawn as dots.
-//! Color rule: the accent marks what can be cleared. `on` is something that is switched on. Everything else is ink.
+//! Color rule: the accent marks what the page is about, such as what can be cleared, the busiest apps or the speed. `on` is something that is switched on. Everything else is ink.
 //! The theme also decides who lives on the ring, and what is in the air.
 //! Type rule: one family, Segoe UI. Titles and figures are its display cut.
 

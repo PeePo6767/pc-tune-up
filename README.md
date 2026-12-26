@@ -17,7 +17,7 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 
 | Page | |
 |---|---|
-| **Overview** | Your drive as a ring of dots, how much space you can get back, memory and processor use, and what else is worth a look. The animal on top can be picked up and thrown |
+| **Overview** | Your drive as a ring of dots, how much space you can get back, memory and processor use, and what else is worth a look |
 | **Cleanup** | Temporary files, crash dumps, shader caches, developer caches, the Recycle Bin, and the caches of browsers and apps such as Discord, Steam, Spotify, Teams and VS Code |
 | **Large files** | The 100 biggest files on your drives. It only lists them and never deletes |
 | **Drive care** | Optimizes the drive, removes replaced Windows updates, and turns off hibernation to get its space back |
@@ -25,28 +25,35 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 | **Startup apps** | Switches apps on or off at startup, including those from the Microsoft Store, using the same setting as Task Manager |
 | **Running apps** | Memory and processor use per app. Slow one down so everything else goes first, or ask it to close |
 | **Gaming** | Finds your games and gives them more of the PC while you play: holds back the apps you choose and keeps the processor at full speed, then puts everything back. Also switches Windows and NVIDIA settings for games, finds out where lag comes from, and points out an old graphics driver or a screen below its full speed |
-| **Network** | Live speed and ping, a list of proxies you can test and switch, DNS servers with a speed test |
+| **Network** | An internet speed test with a live dial, which also tells you whether the ping stays low while the line is busy. Live traffic, a list of proxies you can test and switch, and DNS servers with a speed test of their own |
 | **Speed settings** | Power plan, animations, menu delay, transparency and suggested apps, one by one or all at once. Also tells you when your screen or memory runs below its full speed |
 | **Themes** | Six looks for the app, each with its own animal: a bunny, a bat, a fox, an octopus, a penguin and a cat |
 
+Every page has a picture of its own, made of the same dots, and it always shows something real: a mountain of dust as big as what can be cleared, a city with a tower for each large file, a planet for each app. When you change pages, the dots fly from one picture to the next. The animal comes along, and can be picked up and thrown.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/cleanup-dark.png">
-  <img alt="The Cleanup page, with sizes next to each kind of file and a row of dots for how much is selected" src="docs/cleanup-light.png">
+  <img alt="The Cleanup page: a mountain of dust made of dots, with what is selected in lime, and the size of each kind of file" src="docs/cleanup-light.png">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/running-dark.png">
-  <img alt="The Running apps page, with memory and processor use, and buttons to slow down or close each app" src="docs/running-light.png">
+  <img alt="The Running apps page: a line of hills for each app, as high as the memory it uses, and buttons to slow down or close it" src="docs/running-light.png">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/gaming-dark.png">
-  <img alt="The Gaming page, with the game boost, the apps to hold back, and a list of games to play" src="docs/gaming-light.png">
+  <img alt="The Gaming page: a road through glowing hills, the game boost, the apps to hold back, and a list of games to play" src="docs/gaming-light.png">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/uninstall-dark.png">
-  <img alt="The Uninstall apps page, with the maker, version, date and size of each app" src="docs/uninstall-light.png">
+  <img alt="The Uninstall apps page: a planet for each app, and its maker, version, date and size" src="docs/uninstall-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/network-dark.png">
+  <img alt="The Network page during a speed test: a dial made of dots at 412 Mbps, with light streaming in and the bunny running along its edge" src="docs/network-light.png">
 </picture>
 
 <img alt="The Themes page in the dark purple theme, with a card for each of the six themes and its animal" src="docs/themes-night.png">
@@ -73,6 +80,7 @@ It has no general registry cleaner, no "RAM booster" and no secret network tweak
 There is no telemetry and no account. The app uses the network only on two pages:
 
 - on the Network page, a ping to `1.1.1.1` and to your router every two seconds while it is open
+- on the Network page, data to and from `speed.cloudflare.com` for about 14 seconds, but only when you start a speed test. The faster your line, the more that is, up to 1 GB each way
 - on the Gaming page, 30 pings to each of them when you check for lag
 - lookups of `www.microsoft.com` when you test or change DNS servers
 - a small page from `microsoft.com` or `msftconnecttest.com`, loaded through a proxy when you test it or turn it on
@@ -106,9 +114,10 @@ The checks work on dummy files and made-up registry keys and a made-up network c
 | `src/graphics.rs`, `src/nvidia.rs` | Graphics cards, their drivers and settings |
 | `src/files.rs` | Large files |
 | `src/network.rs`, `src/proxy.rs` | Connection, DNS and proxies |
+| `src/speedtest.rs`, `src/web.rs` | The internet speed test, and loading pages |
 | `src/settings.rs` | Power plans, Windows settings, and putting them back |
 | `src/advisor.rs` | Decides what the Overview says |
-| `src/ui/` | The window, with one file per page |
+| `src/ui/` | The window, with one file per page. The pictures are in `pictures.rs`, and what moves is in `scene.rs` and `pet.rs` |
 
 The window is drawn with [egui](https://github.com/emilk/egui) through DirectX 12, and uses the fonts that come with Windows.
 

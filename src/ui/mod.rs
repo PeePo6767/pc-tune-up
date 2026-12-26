@@ -10,9 +10,12 @@ mod icons;
 mod large;
 mod network;
 mod overview;
+mod pet;
+mod pictures;
 mod running;
 mod scene;
 mod settings;
+mod speed;
 mod startup;
 mod theme;
 mod themes;
@@ -96,7 +99,7 @@ pub struct App {
     look: Look,
     /// Whether the theme that has both is dark.
     dark: bool,
-    /// The dots and the animal on the Overview.
+    /// The picture at the top of each page, and the animal in it.
     scene: Scene,
     tide: Option<Tide>,
 
@@ -275,7 +278,7 @@ impl App {
 
     /// Whether something is still on its way that will change the picture.
     pub fn is_settling(&self) -> bool {
-        self.page == Page::Overview && self.scene.moving || self.icons.is_loading() || self.cleanup.found().is_none() || self.vitals.is_none() || self.checkup.is_none()
+        self.scene.moving || self.icons.is_loading() || self.cleanup.found().is_none() || self.vitals.is_none() || self.checkup.is_none()
     }
 
     // ---- Moving around ---------------------------------------------------------------------
@@ -308,11 +311,8 @@ impl App {
         // The outline runs along the menu and the title bar. Its other two sides are outside the window.
         let sheet = Rect::from_min_max(right.min, right.max + vec2(2.0, 2.0));
         ui.painter().rect(sheet, CornerRadius { nw: 10, ..CornerRadius::ZERO }, t.bg, Stroke::new(1.0, t.line), StrokeKind::Inside);
-        let playing = self.page == Page::Overview;
-        if playing {
-            self.scene.tick(ui, self.animate);
-            self.scene.show_specks(ui, window);
-        }
+        self.scene.tick(ui, self.animate);
+        self.scene.show_specks(ui, window);
 
         let menu = Rect::from_min_max(pos2(left.left() + 10.0, left.top() + 10.0), pos2(left.right() - 10.0, left.bottom() - 14.0));
         w::inside(ui, menu, "menu", |ui| self.show_menu(ui));
@@ -334,12 +334,10 @@ impl App {
                 Page::Themes => self.show_themes(ui),
             }
         });
-        if playing && self.page == Page::Overview {
-            if self.dialogs.is_empty() {
-                self.scene.show_pet(ui, right);
-            }
-            self.scene.ask_for_next_frame(ui);
+        if self.dialogs.is_empty() {
+            self.scene.show_pet(ui, right);
         }
+        self.scene.ask_for_next_frame(ui);
         if self.tide.as_mut().is_some_and(|tide| !tide.show(ui.ctx())) {
             self.tide = None;
         }
@@ -488,6 +486,8 @@ struct Meter<'a> {
     history: &'a History,
     format: fn(f64) -> String,
     detail: &'a str,
+    /// It is being measured right now.
+    is_active: bool,
 }
 
 /// Draws measurements next to each other on one panel.
@@ -507,7 +507,10 @@ fn show_meters(ui: &mut Ui, meters: &[Meter]) {
             }
             let (left, inner) = (left + SIDE, width - SIDE * 2.0);
             let name = w::one_line(ui, meter.name, w::SMALL, t.muted, inner);
-            w::put(ui, Align2::LEFT_TOP, pos2(left, area.top() + 16.0), name);
+            let name = w::put(ui, Align2::LEFT_TOP, pos2(left, area.top() + 16.0), name);
+            if meter.is_active {
+                ui.painter().circle_filled(name.rect.right_center() + vec2(10.0, 0.5), 3.5, t.accent);
+            }
             let value = w::one_line(ui, meter.value, w::BIG_FIGURE, t.ink, inner);
             w::put(ui, Align2::LEFT_TOP, pos2(left, area.top() + 17.0 + name_height), value);
             let chart = Rect::from_min_size(pos2(left, area.top() + chart_top), vec2(inner, chart::HEIGHT));

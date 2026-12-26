@@ -2,6 +2,8 @@
 
 use egui::{Align2, Rect, Ui, pos2, vec2};
 
+use super::pictures::{Picture, Subject};
+use super::scene::Stage;
 use super::theme::theme;
 use super::{App, widgets as w};
 use crate::format;
@@ -19,6 +21,14 @@ pub struct Settings {
 impl Settings {
     pub(super) fn has(&self, group: Group) -> bool {
         self.tweaks.iter().any(|(t, _)| t.group() == group)
+    }
+
+    /// How much is set for speed, from 0 to 1: the switches that are better for everyone, and the power plan.
+    fn speed(&self) -> f32 {
+        let switches = self.tweaks.iter().filter(|(t, _)| t.group() == Group::Windows && t.is_for_everyone());
+        let plan = self.plans.iter().find(|p| p.active).map(|p| p.push);
+        let all: Vec<f32> = switches.map(|(t, on)| if *on == t.fast() { 1.0 } else { 0.0 }).chain(plan).collect();
+        all.iter().sum::<f32>() / all.len().max(1) as f32
     }
 }
 
@@ -117,12 +127,18 @@ impl App {
     pub(super) fn show_settings(&mut self, ui: &mut Ui) {
         let (mut plan, mut picked, mut open_display) = (None, None, false);
         w::scroll(ui, "settings", |ui| {
-            ui.add_space(4.0);
-            w::page_head(ui, "Speed settings", "Windows settings that affect speed. Changes apply straight away and can be switched back.");
-            w::section(ui, "Power plan", 24.0, 12.0);
+            self.scene.show_stage(ui, &Stage {
+                title: "Speed settings",
+                lead: "Windows settings that affect speed. Changes apply straight away and can be switched back.",
+                news: "",
+                picture: Picture::new(Subject::Wind).shares(self.settings.speed(), 0.0),
+                margin: 0.0,
+            }, |_| None);
+            w::list(ui, |ui| picked = show_shortcuts(ui, &self.settings, Group::Windows));
+            w::section(ui, "Power plan", 32.0, 12.0);
             plan = show_plans(ui, &self.settings.plans);
             w::section(ui, "Effects", 32.0, 12.0);
-            w::list(ui, |ui| picked = show_switches(ui, &self.settings, Group::Windows));
+            w::list(ui, |ui| picked = picked.take().or(show_switches(ui, &self.settings, Group::Windows, true)));
             if let Some(checkup) = &self.checkup {
                 open_display = show_hardware(ui, &checkup.hardware);
             }
@@ -140,8 +156,16 @@ impl App {
     }
 }
 
-/// The switches of one group, and a button for all of them where that makes sense.
-pub(super) fn show_switches(ui: &mut Ui, settings: &Settings, group: Group) -> Option<Picked> {
+/// Everything for one group: the button for all of them, and the switches.
+pub(super) fn show_group(ui: &mut Ui, settings: &Settings, group: Group) -> Option<Picked> {
+    let for_everyone = settings.tweaks.iter().any(|(t, _)| t.group() == group && t.is_for_everyone());
+    let picked = show_shortcuts(ui, settings, group);
+    let first = !for_everyone && !settings.can_put_back.contains(&group);
+    show_switches(ui, settings, group, first).or(picked)
+}
+
+/// A button for all switches of one group, where that makes sense.
+fn show_shortcuts(ui: &mut Ui, settings: &Settings, group: Group) -> Option<Picked> {
     let mut picked = None;
     let tweaks: Vec<(Tweak, bool)> = settings.tweaks.iter().filter(|(t, _)| t.group() == group).copied().collect();
     let for_everyone = tweaks.iter().any(|(t, _)| t.is_for_everyone());
@@ -164,8 +188,14 @@ pub(super) fn show_switches(ui: &mut Ui, settings: &Settings, group: Group) -> O
             picked = Some(Picked::PutBack);
         }
     }
-    for (i, (t, on)) in tweaks.into_iter().enumerate() {
-        if w::switch_row(ui, i == 0 && !for_everyone, symbol(t), t.name(), t.detail(), on, true) {
+    picked
+}
+
+/// The switches of one group. `first` is false when something is above them in the same list.
+fn show_switches(ui: &mut Ui, settings: &Settings, group: Group, first: bool) -> Option<Picked> {
+    let mut picked = None;
+    for (i, (t, on)) in settings.tweaks.iter().filter(|(t, _)| t.group() == group).copied().enumerate() {
+        if w::switch_row(ui, first && i == 0, symbol(t), t.name(), t.detail(), on, true) {
             picked = Some(Picked::One(t));
         }
     }

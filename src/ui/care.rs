@@ -2,6 +2,8 @@
 
 use egui::{Align2, Rect, Ui, pos2, vec2};
 
+use super::pictures::{Picture, Subject};
+use super::scene::Stage;
 use super::theme::theme;
 use super::{App, widgets as w};
 use crate::care::{DriveCare, Job};
@@ -93,15 +95,20 @@ impl App {
     }
 
     pub(super) fn show_care(&mut self, ui: &mut Ui) {
-        let t = theme(ui);
         let drive = self.checkup.as_ref().map(|c| c.drive.clone());
         let (mut chosen, mut open_storage) = (None, false);
         w::scroll(ui, "care", |ui| {
-            ui.add_space(4.0);
             let permission = if self.elevated { "" } else { " Windows asks for permission before each one." };
-            w::page_head(ui, "Drive care", &format!("Bigger jobs, done by Windows' own tools.{permission}"));
-            w::status(ui, &self.care.status, w::STRONG, t.ink, 14.0, 0.0);
-            ui.add_space(20.0);
+            let share = |bytes: u64| self.vitals.as_ref().map_or(0.0, |v| (bytes as f64 / v.disk_total.max(1) as f64) as f32);
+            let used = self.vitals.as_ref().map_or(0, |v| v.disk_total.saturating_sub(v.disk_free));
+            let sleeps = drive.as_ref().map_or(0, |d| d.hibernation.min(used));
+            self.scene.show_stage(ui, &Stage {
+                title: "Drive care",
+                lead: &format!("Bigger jobs, done by Windows' own tools.{permission}"),
+                news: &self.care.status,
+                picture: Picture::new(Subject::Disc).shares(share(used), share(sleeps)).busy(self.care.busy.is_some()),
+                margin: 0.0,
+            }, |_| None);
             let Some(drive) = &drive else { return };
             if let Some(v) = self.vitals.as_ref().filter(|v| v.disk_total > 0) {
                 show_space(ui, v, drive);

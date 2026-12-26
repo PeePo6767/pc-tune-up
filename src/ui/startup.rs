@@ -2,6 +2,8 @@
 
 use egui::{Align2, Ui, pos2};
 
+use super::pictures::{Picture, Subject};
+use super::scene::Stage;
 use super::theme::theme;
 use super::{App, MISSING_SYMBOL, widgets as w};
 use crate::format;
@@ -60,21 +62,28 @@ impl App {
             1 => "1 app starts with Windows".into(),
             n => format!("{n} apps start with Windows"),
         };
-        ui.add_space(4.0);
-        w::page_head(ui, &title, "Turn off the ones you don't need straight away. They still open normally when you launch them.");
-        ui.add_space(20.0);
+        let memory: Vec<u64> = self.startup.entries.iter().map(|e| memory_of(e, &self.apps)).collect();
+        let largest = memory.iter().copied().max().unwrap_or(1).max(1);
+        // One ray for each app. The more memory it takes, the longer it is.
+        let rays = self.startup.entries.iter().zip(&memory).map(|(e, bytes)| if e.enabled { 0.2 + 0.8 * (*bytes as f64 / largest as f64).sqrt() as f32 } else { 0.0 });
+        self.scene.show_stage(ui, &Stage {
+            title: &title,
+            lead: "Turn off the ones you don't need straight away. They still open normally when you launch them.",
+            news: "",
+            picture: Picture::new(Subject::Sun).parts(rays.map(|r| (r * 16.0).ceil() / 16.0)),
+            margin: w::SCROLL_MARGIN,
+        }, |i| self.startup.entries.get(i).map(|e| format!("{}, {}", e.name, if e.enabled { "starts with Windows" } else { "off" })));
 
-        let head = w::block(ui, 17.0);
-        let right = head.right() - w::SCROLL_MARGIN - 20.0;
+        let head = w::shelf(ui, 34.0);
+        let right = head.right();
         for (anchor, x, text) in [
-            (Align2::LEFT_CENTER, head.left() + 20.0, "App"),
+            (Align2::LEFT_CENTER, head.left(), "App"),
             (Align2::RIGHT_CENTER, right - STATE, "Memory now"),
             (Align2::RIGHT_CENTER, right, "At startup"),
         ] {
             let text = w::one_line(ui, text, w::SMALL, t.muted, 200.0);
             w::put(ui, anchor, pos2(x, head.center().y), text);
         }
-        ui.add_space(8.0);
 
         let (mut flipped, mut open_settings) = (None, false);
         w::scroll(ui, "startup", |ui| {
@@ -95,11 +104,17 @@ impl App {
                     w::tile(ui, &mut self.icons, area.left(), middle, entry.icon.as_deref(), MISSING_SYMBOL);
                     let text = stack.show(ui, area.left() + 44.0, middle);
                     ui.interact(text, ui.scope_id().with(("command", i)), egui::Sense::hover()).on_hover_text(&entry.command);
-                    let value = match memory_of(entry, &self.apps) {
-                        0 => w::one_line(ui, "Not running", w::SMALL, t.muted, MEMORY),
-                        bytes => w::one_line(ui, &format::size(bytes), w::FIGURE, t.ink, MEMORY),
-                    };
-                    w::put(ui, Align2::RIGHT_CENTER, pos2(area.right() - STATE, middle), value);
+                    let at = pos2(area.right() - STATE, middle);
+                    match memory[i] {
+                        0 => {
+                            let text = w::one_line(ui, "Not running", w::SMALL, t.muted, MEMORY);
+                            w::put(ui, Align2::RIGHT_CENTER, at, text);
+                        }
+                        bytes => {
+                            let size = w::one_line(ui, &format::size(bytes), w::FIGURE, t.ink, MEMORY);
+                            w::amount(ui, at, size, bytes as f32 / largest as f32, t.data);
+                        }
+                    }
                     let flips = ui.push_id(("entry", i), |ui| w::switch(ui, area.right(), middle, entry.enabled, !locked, &entry.name)).inner;
                     if flips {
                         flipped = Some(i);

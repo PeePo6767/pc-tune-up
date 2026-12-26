@@ -3,7 +3,8 @@
 use egui::{Align2, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 
 use super::chart::History;
-use super::scene::{self, Fill};
+use super::pictures::{Picture, Subject};
+use super::scene;
 use super::theme::theme;
 use super::{App, widgets as w};
 use crate::advisor::{self, Finding, Headline, Level, Page};
@@ -62,16 +63,17 @@ impl App {
         let t = theme(ui);
         let clearable = self.clearable(offers_cleanup);
         let Some(v) = self.vitals.as_ref().filter(|v| v.disk_total > 0) else {
-            self.scene.show_ring(ui, center, radius, None);
+            self.scene.show(ui, center, Vec2::splat(radius), &Picture::new(Subject::Ring).busy(true));
             return;
         };
         let used = v.disk_total.saturating_sub(v.disk_free);
         let share = |bytes: u64| (bytes as f64 / v.disk_total as f64) as f32;
         // On a very large drive, that stretch still has to be seen.
         let stretch = if clearable > 0 { share(clearable).max(0.015) } else { 0.0 };
-        let fill = Fill { used: share(used).max(stretch), clearable: stretch };
+        let used_share = share(used).max(stretch);
         let ready = self.cleanup.found().is_some();
-        self.scene.show_ring(ui, center, radius, ready.then_some(fill));
+        let picture = Picture::new(Subject::Ring).shares(used_share, stretch).busy(!ready);
+        self.scene.show(ui, center, Vec2::splat(radius), &picture);
 
         let what = w::one_line(ui, &format!("free on {}", v.disk_name), w::SMALL, t.muted, radius);
         let what = w::put(ui, Align2::CENTER_BOTTOM, center - vec2(0.0, 14.0), what);
@@ -82,8 +84,8 @@ impl App {
         let ring = ui.interact(ring, ui.scope_id().with("drive"), Sense::hover());
         if let Some(at) = ring.hover_pos().and_then(|p| scene::share_at(center, radius, p)).filter(|_| ready) {
             ring.on_hover_text(match at {
-                _ if at >= fill.used => format!("{} free", format::size(v.disk_free)),
-                _ if at >= fill.used - fill.clearable => format!("{} you can clear", format::size(clearable)),
+                _ if at >= used_share => format!("{} free", format::size(v.disk_free)),
+                _ if at >= used_share - stretch => format!("{} you can clear", format::size(clearable)),
                 _ => format!("{} in use", format::size(used.saturating_sub(clearable))),
             });
         }

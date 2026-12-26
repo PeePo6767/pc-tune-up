@@ -45,12 +45,18 @@ struct Finder<'a> {
     files_seen: AtomicU64,
     windows: String,
     min_bytes: u64,
+    max: usize,
     stop: &'a AtomicBool,
-    progress: &'a (dyn Fn(u64, String) + Sync),
+    progress: &'a Progress<'a>,
+    /// How many large files were known at the last report.
+    reported: AtomicUsize,
 }
 
+/// Hears how many files were checked, in which folder the search is, and the largest files so far if there are new ones.
+pub type Progress<'a> = dyn Fn(u64, String, Option<Vec<LargeFile>>) + Sync + 'a;
+
 /// Returns the `max` largest files, or None when stopped.
-pub fn find(roots: &[PathBuf], min_bytes: u64, max: usize, stop: &AtomicBool, progress: &(dyn Fn(u64, String) + Sync)) -> Option<Vec<LargeFile>> {
+pub fn find(roots: &[PathBuf], min_bytes: u64, max: usize, stop: &AtomicBool, progress: &Progress) -> Option<Vec<LargeFile>> {
     // The long form of a path must be complete and have only backslashes, which `absolute` takes care of.
     let wide = |p: &PathBuf| HSTRING::from(std::path::absolute(p).unwrap_or_else(|_| p.clone()).as_path()).to_vec();
     let finder = Finder {
@@ -61,8 +67,10 @@ pub fn find(roots: &[PathBuf], min_bytes: u64, max: usize, stop: &AtomicBool, pr
         files_seen: AtomicU64::new(0),
         windows: win::known_folder(&FOLDERID_Windows).unwrap_or_default().to_string_lossy().to_lowercase(),
         min_bytes,
+        max,
         stop,
         progress,
+        reported: AtomicUsize::new(0),
     };
     // Four at a time keeps a fast drive busy without making the PC feel slow.
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
@@ -74,10 +82,13 @@ pub fn find(roots: &[PathBuf], min_bytes: u64, max: usize, stop: &AtomicBool, pr
     if stop.load(Ordering::Relaxed) {
         return None;
     }
-    let mut found = finder.found.into_inner().unwrap_or_default();
+    Some(largest(finder.found.into_inner().unwrap_or_default(), max))
+}
+
+fn largest(mut found: Vec<LargeFile>, max: usize) -> Vec<LargeFile> {
     found.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
     found.truncate(max);
-    Some(found)
+    found
 }
 
 impl Finder<'_> {
@@ -91,7 +102,8 @@ impl Finder<'_> {
             self.read(&folder);
             self.folders_left.fetch_sub(1, Ordering::AcqRel);
             if self.folders_done.fetch_add(1, Ordering::Relaxed) % 1000 == 999 {
-                (self.progress)(self.files_seen.load(Ordering::Relaxed), String::from_utf16_lossy(&folder));
+                let found = self.found.lock().ok().filter(|f| self.reported.swap(f.len(), Ordering::Relaxed) != f.len()).map(|f| f.clone());
+                (self.progress)(self.files_seen.load(Ordering::Relaxed), String::from_utf16_lossy(&folder), found.map(|f| largest(f, self.max)));
             }
         }
     }

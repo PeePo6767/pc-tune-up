@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use egui::{Align2, Rect, Ui, pos2, vec2};
 
+use super::pictures::{Picture, Subject};
+use super::scene::Stage;
 use super::theme::theme;
 use super::tide::Tide;
 use super::{App, WINDOWS_SYMBOL, widgets as w};
@@ -127,6 +129,9 @@ impl Row {
         }
     }
 }
+
+/// How many apps the picture shows at most.
+const PLANETS: usize = 26;
 
 impl App {
     pub(super) fn load_apps(&mut self) {
@@ -309,7 +314,6 @@ impl App {
     }
 
     pub(super) fn show_uninstall(&mut self, ui: &mut Ui) {
-        ui.add_space(4.0);
         match &self.uninstall.step {
             Step::Choosing => self.show_apps(ui),
             Step::Waiting { .. } | Step::Searching(_) => self.show_waiting(ui),
@@ -324,14 +328,30 @@ impl App {
         const DATE: f32 = 110.0;
         const ROW: f32 = 40.0;
         let t = theme(ui);
-        w::page_head(ui, "Uninstall apps", "Runs the app's own uninstaller, then finds the files, settings and registry entries left behind.");
-        ui.add_space(16.0);
+        let wanted = self.uninstall.search.trim().to_lowercase();
+        let matches = |app: &InstalledApp| {
+            wanted.is_empty() || app.name.to_lowercase().contains(&wanted) || app.publisher.as_ref().is_some_and(|p| p.to_lowercase().contains(&wanted))
+        };
+        // The biggest ones become planets.
+        let page = &self.uninstall;
+        let mut big: Vec<(u64, &InstalledApp)> = page.apps.iter().filter(|a| !a.is_part && matches(a)).map(|a| (page.size(a).unwrap_or(0), a)).collect();
+        big.sort_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
+        big.truncate(PLANETS);
+        let largest = big.first().map_or(1, |b| b.0.max(1));
+        let sizes = big.iter().map(|(bytes, _)| (((*bytes as f64 / largest as f64).powf(0.24) as f32).max(0.2) * 20.0).ceil() / 20.0);
+        self.scene.show_stage(ui, &Stage {
+            title: "Uninstall apps",
+            lead: "Runs the app's own uninstaller, then finds the files, settings and registry entries left behind.",
+            news: "",
+            picture: Picture::new(Subject::Planets).parts(sizes),
+            margin: w::SCROLL_MARGIN,
+        }, |i| big.get(i).map(|(bytes, app)| if *bytes > 0 { format!("{}, {}", app.name, format::size(*bytes)) } else { app.name.clone() }));
 
         let button = w::Button::new("Uninstall").size(ui);
-        let head = w::block(ui, w::TEXT_BOX_HEIGHT);
-        let right = head.right() - w::SCROLL_MARGIN - 20.0;
+        let head = w::shelf(ui, w::TEXT_BOX_HEIGHT + 16.0);
+        let right = head.right();
         let (size_at, date_at) = (right - button.x - 24.0, right - button.x - 24.0 - SIZE);
-        let search = Rect::from_min_size(head.min, vec2(240.0, w::TEXT_BOX_HEIGHT));
+        let search = Rect::from_min_size(pos2(head.left() - 12.0, head.center().y - w::TEXT_BOX_HEIGHT / 2.0), vec2(240.0, w::TEXT_BOX_HEIGHT));
         let edited = w::text_box(ui, search, &mut self.uninstall.search, "Find an app");
         if self.uninstall.search.is_empty() && !edited.has_focus() {
             let hint = w::one_line(ui, "Find an app", w::BODY, t.muted, 200.0);
@@ -349,7 +369,6 @@ impl App {
             self.uninstall.order = order;
             self.uninstall.sort();
         }
-        ui.add_space(8.0);
 
         let wanted = self.uninstall.search.trim().to_lowercase();
         let matches = |app: &InstalledApp| {
@@ -380,12 +399,13 @@ impl App {
                         }
                         let date = w::one_line(ui, &app.date().unwrap_or_default(), w::SMALL, t.muted, DATE);
                         w::put(ui, Align2::RIGHT_CENTER, pos2(date_at, middle), date);
-                        let size = match (page.size(app), page.measured.get(app.source.id())) {
-                            (Some(bytes), _) => w::one_line(ui, &format::size(bytes), w::FIGURE, t.ink, SIZE),
-                            (None, Some(None)) => w::one_line(ui, "Measuring", w::SMALL, t.muted, SIZE),
-                            _ => w::one_line(ui, "", w::SMALL, t.muted, SIZE),
-                        };
-                        w::put(ui, Align2::RIGHT_CENTER, pos2(size_at, middle), size);
+                        if let Some(bytes) = page.size(app) {
+                            let size = w::one_line(ui, &format::size(bytes), w::FIGURE, t.ink, SIZE);
+                            w::amount(ui, pos2(size_at, middle), size, bytes as f32 / largest as f32, t.data);
+                        } else if page.measured.get(app.source.id()) == Some(&None) {
+                            let text = w::one_line(ui, "Measuring", w::SMALL, t.muted, SIZE);
+                            w::put(ui, Align2::RIGHT_CENTER, pos2(size_at, middle), text);
+                        }
                         let button = w::Button::new("Uninstall").name(format!("Uninstall {}", app.name));
                         if ui.push_id(i, |ui| button.show(ui, Align2::RIGHT_CENTER, area.right_center()).clicked()).inner {
                             chosen = Some(i);
@@ -448,8 +468,8 @@ impl App {
                 "The app's own uninstaller is open", "Follow its steps. It may be behind this window or in the taskbar.",
             ),
         };
-        w::page_head(ui, &title, lead);
-        ui.add_space(20.0);
+        let picture = Picture::new(Subject::Planets).parts([1.0]).busy(true);
+        self.scene.show_stage(ui, &Stage { title: &title, lead, news: "", picture, margin: w::SCROLL_MARGIN }, |_| None);
         let mut stop = false;
         let width = ui.available_width() - w::SCROLL_MARGIN;
         ui.scope(|ui| {
@@ -482,8 +502,10 @@ impl App {
             _ if is_gone => (format!("{name} is gone, but left {} behind", format::count(count, "thing")), "Choose what to remove. Things that might belong to another app are not ticked."),
             _ => (format!("{} of {name} found", format::count(count, "thing")), "Choose what to remove. Things that might belong to another app are not ticked."),
         };
-        w::page_head(ui, &title, lead);
-        ui.add_space(20.0);
+        let on = found.rows.iter().filter(|r| r.on).count();
+        let share = if count == 0 { 0.0 } else { on as f32 / count as f32 };
+        let picture = Picture::new(Subject::Heap).parts([((count as f32 / 16.0).sqrt() * 0.8).clamp(0.05, 1.0)]).shares(share, 0.0).busy(found.removing);
+        self.scene.show_stage(ui, &Stage { title: &title, lead, news: "", picture, margin: w::SCROLL_MARGIN }, |_| None);
 
         const FOOT: f32 = 110.0;
         const VALUE: f32 = 90.0;

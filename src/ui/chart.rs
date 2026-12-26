@@ -8,7 +8,6 @@ use super::dots::Dots;
 use super::theme::theme;
 
 const CAPACITY: usize = 60;
-const SECONDS_PER_SAMPLE: usize = 2;
 pub const HEIGHT: f32 = 48.0;
 /// Distance between two dots.
 const PITCH: f32 = 4.0;
@@ -17,17 +16,24 @@ pub struct History {
     samples: VecDeque<Option<f64>>,
     /// Top of the scale, or None to fit the data.
     top: Option<f64>,
+    /// None when it only matters what the values were, and not when.
+    seconds_apart: Option<usize>,
     /// With a fitted scale, stops tiny values from filling the chart.
     smallest_top: f64,
 }
 
 impl History {
     pub fn with_top(top: f64) -> Self {
-        Self { samples: VecDeque::new(), top: Some(top), smallest_top: top }
+        Self { samples: VecDeque::new(), top: Some(top), seconds_apart: Some(2), smallest_top: top }
     }
 
     pub fn fitted(smallest_top: f64) -> Self {
-        Self { samples: VecDeque::new(), top: None, smallest_top }
+        Self { samples: VecDeque::new(), top: None, seconds_apart: Some(2), smallest_top }
+    }
+
+    /// For something that was measured once.
+    pub fn trace(smallest_top: f64) -> Self {
+        Self { seconds_apart: None, ..Self::fitted(smallest_top) }
     }
 
     /// None leaves a gap.
@@ -73,8 +79,11 @@ impl History {
         dots.show(ui.painter());
         ago.map(|ago| {
             let value = self.samples[count - 1 - ago].map_or("No answer".into(), format);
-            let when = if ago == 0 { "now".into() } else { format!("{} seconds ago", ago * SECONDS_PER_SAMPLE) };
-            format!("{value}, {when}")
+            match self.seconds_apart {
+                None => value,
+                Some(_) if ago == 0 => format!("{value}, now"),
+                Some(seconds) => format!("{value}, {} seconds ago", ago * seconds),
+            }
         })
     }
 }

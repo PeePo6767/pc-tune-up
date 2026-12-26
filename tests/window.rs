@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Dummy, Mode, Sandbox, StandIn, TestKey, dead_address, install, no_power};
+use common::{Dummy, Mode, Sandbox, SpeedServer, StandIn, TestKey, dead_address, install, no_power};
 use egui::{Key, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -26,6 +26,7 @@ use pc_tune_up::power::{Power, PowerState};
 use pc_tune_up::proxy::{ProxyState, ProxyStore, WindowsProxy};
 use pc_tune_up::services::{Checkup, Reading, Services};
 use pc_tune_up::settings::{Switches, Tweak, animations_on};
+use pc_tune_up::speedtest::Trouble;
 use pc_tune_up::startup::StartupManager;
 use pc_tune_up::system::{ProcessMonitor, RunningApp, Vitals, Window};
 use pc_tune_up::ui::App;
@@ -44,6 +45,7 @@ fn harmless(sandbox: &Sandbox, key: &TestKey) -> Services {
         startup: StartupManager::at(&key.0),
         proxy: WindowsProxy { connection: Some(TEST_CONNECTION.into()) },
         proxies: ProxyStore::open(&sandbox.path("proxies.txt")),
+        speed: Arc::new(|_, _| Err(Trouble::NoAnswer)),
         clean_targets: Vec::new(),
         switches: Switches { read: |_| true, write: |_, _| Err("Not in a test.".into()), before: sandbox.path("before.txt") },
         care: |_| Err("Not in a test.".into()),
@@ -776,4 +778,51 @@ fn the_proxy_section_is_careful() {
         real.write(&before).unwrap();
     }
     assert!(untouched, "the real proxy setting never changed");
+}
+
+#[test]
+fn the_speed_test_runs_stops_and_explains_itself() {
+    let sandbox = Sandbox::new("speed-window");
+    let key = TestKey::new("speed-window");
+    let server = SpeedServer::start(1.2);
+    let mut window = open(Services { speed: server.test(), ..harmless(&sandbox, &key) });
+    window.state_mut().go(Page::Network);
+    let is_ready = |window: &Harness<App>| window.query_by_role_and_label(Role::Button, "Test my speed").is_some_and(|b| !b.accesskit_node().is_disabled());
+    let start = Instant::now();
+    while !is_ready(&window) && start.elapsed() < Duration::from_secs(10) {
+        window.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !is_ready(&window) {
+        println!("This PC is offline, so the test can't be started.");
+        return;
+    }
+
+    press(&mut window, "Test my speed");
+    wait_for(&mut window, "Testing your speed");
+    wait_for(&mut window, "Step 2 of 3");
+    wait_for(&mut window, "Step 3 of 3");
+    wait(&mut window, "the result", |w| w.query_by_role_and_label(Role::Button, "Test again").is_some());
+    let result = window.query_all_by_role(Role::Label).filter_map(|l| l.accesskit_node().value()).find(|text| text.starts_with("A 100 GB game"));
+    assert!(result.is_some(), "it says what the speed is good for");
+    press(&mut window, "Done");
+    wait(&mut window, "the last result", |w| w.query_by_label_contains("Last time: ").is_some());
+
+    // Nothing of a stopped test turns up later.
+    press(&mut window, "Test my speed");
+    wait_for(&mut window, "Step 1 of 3");
+    press(&mut window, "Stop");
+    for _ in 0..200 {
+        window.step();
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(!shows(&window, "Testing your speed") && !shows(&window, "Step "));
+    }
+    drop(window);
+
+    let mut window = open(harmless(&sandbox, &key));
+    window.state_mut().go(Page::Network);
+    wait(&mut window, "the connection", is_ready);
+    press(&mut window, "Test my speed");
+    wait(&mut window, "the reason", |w| w.query_by_label_contains("servers could not be reached").is_some());
+    assert!(is_ready(&window), "and it can be tried again");
 }

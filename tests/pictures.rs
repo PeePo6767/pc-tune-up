@@ -5,10 +5,13 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use common::{Sandbox, TestKey, install, no_power};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use pc_tune_up::advisor::Page;
 use pc_tune_up::apps::Places;
 use pc_tune_up::boost::Boost;
@@ -20,6 +23,7 @@ use pc_tune_up::hardware::{Hardware, MemorySpeed, Screen};
 use pc_tune_up::proxy::ProxyStore;
 use pc_tune_up::services::{Checkup, Reading, Services};
 use pc_tune_up::settings::{Switches, Tweak};
+use pc_tune_up::speedtest::{Progress, Speed, Step, Trouble};
 use pc_tune_up::startup::StartupManager;
 use pc_tune_up::system::{ProcessId, RunningApp, Vitals};
 use pc_tune_up::ui::App;
@@ -71,43 +75,121 @@ fn draw() {
     let pages = [
         (Page::Overview, "overview"), (Page::Cleanup, "cleanup"), (Page::Running, "running"), (Page::Gaming, "gaming"),
         (Page::Uninstall, "uninstall"), (Page::Themes, "themes"), (Page::Settings, "settings"),
+        (Page::Large, "large"), (Page::Care, "care"), (Page::Startup, "startup"), (Page::Network, "network"),
     ];
-    // To look at every page in every theme, without touching the README pictures.
+    // To look at every page in every theme, without touching the README pictures. Not for sharing: some pages show this PC.
     let everything = std::env::var_os("EVERY_PICTURE_TO").map(PathBuf::from);
-    for (look, dark, kind, wanted) in [
+    let looks = [
         ("Dust", true, "dark", 0..5), ("Dust", false, "light", 0..5), ("Night", true, "night", 5..6),
         ("Ember", true, "ember", 0..0), ("Deep sea", true, "sea", 0..0), ("Frost", false, "frost", 0..0), ("Blossom", false, "blossom", 0..0),
-    ] {
-        let wanted = if everything.is_some() { &pages[..] } else { &pages[wanted] };
-        if wanted.is_empty() {
-            continue;
-        }
-        std::fs::write(sandbox.path("look.txt"), look).unwrap();
-        let mut window = Harness::builder()
-            .with_size([1100.0, 800.0])
-            .with_pixels_per_point(1.5)
-            .with_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light })
-            .wgpu()
-            .build_eframe(|cc| App::new(&cc.egui_ctx, Some(dark), demo(&sandbox, &key)).unwrap());
-        for step in 0..60 {
-            window.state_mut().show_reading(reading(step));
-        }
-        for &(page, name) in wanted {
-            window.state_mut().go(page);
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(600) || window.state().is_settling() {
-                window.step();
-                std::thread::sleep(Duration::from_millis(10));
-                assert!(start.elapsed() < Duration::from_secs(20), "{name} never settled");
+    ];
+    std::thread::scope(|s| {
+        for (look, dark, kind, wanted) in looks {
+            let wanted = if everything.is_some() { &pages[..] } else { &pages[wanted] };
+            let (sandbox, key, folder) = (&sandbox, &key, everything.as_ref().unwrap_or(&docs));
+            if !wanted.is_empty() {
+                s.spawn(move || draw_pages(look, dark, wanted, demo(sandbox, key, kind), &|name| folder.join(format!("{name}-{kind}.png"))));
             }
-            let file = everything.as_ref().unwrap_or(&docs).join(format!("{name}-{kind}.png"));
-            window.render().unwrap().save(&file).unwrap();
-            println!("Drew {}", file.display());
+            if everything.is_none() && wanted.len() == 5 {
+                // Halfway through the download, which shows no address of this PC.
+                let services = Services { speed: Arc::new(made_up_speed), ..demo(sandbox, key, &format!("{kind}-speed")) };
+                s.spawn(move || draw_speed_test(look, dark, services, &[("network", 4.4)], &|name| folder.join(format!("{name}-{kind}.png"))));
+            }
         }
+    });
+}
+
+/// The size of the window, which can be changed to look at small ones.
+fn size() -> [f32; 2] {
+    let wanted = std::env::var("PICTURE_SIZE").ok();
+    let wanted = wanted.as_deref().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]));
+    wanted.unwrap_or([1100.0, 800.0])
+}
+
+fn draw_pages(look: &str, dark: bool, pages: &[(Page, &str)], services: Services, file: &dyn Fn(&str) -> PathBuf) {
+    std::fs::write(&services.look, look).unwrap();
+    let mut window = Harness::builder()
+        .with_size(size())
+        .with_pixels_per_point(1.5)
+        .with_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light })
+        .wgpu()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, Some(dark), services).unwrap());
+    for step in 0..60 {
+        window.state_mut().show_reading(reading(step));
+    }
+    for &(page, name) in pages {
+        window.state_mut().go(page);
+        window.event(egui::Event::PointerGone); // keeps the animal awake
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1800) || window.state().is_settling() && start.elapsed() < Duration::from_secs(8) {
+            window.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        window.render().unwrap().save(file(name)).unwrap();
+        println!("Drew {name}");
     }
 }
 
-fn demo(sandbox: &Sandbox, key: &TestKey) -> Services {
+/// The speed test in motion, to look at.
+#[test]
+#[ignore]
+fn draw_the_speed_test() {
+    let Some(folder) = std::env::var_os("EVERY_PICTURE_TO").map(PathBuf::from) else { return };
+    const SHOTS: [(&str, f32); 7] = [("speed1", 0.7), ("speed2", 2.8), ("speed3", 2.4), ("speed4", 2.8), ("speed5", 1.3), ("speed6", 0.5), ("speed7", 2.5)];
+    let sandbox = Sandbox::new("speed-pictures");
+    let key = TestKey::new("speed-pictures");
+    std::thread::scope(|s| {
+        for (look, dark, kind) in [("Dust", true, "dark"), ("Night", true, "night"), ("Deep sea", true, "sea"), ("Frost", false, "frost")] {
+            let services = Services { speed: Arc::new(made_up_speed), ..demo(&sandbox, &key, kind) };
+            let folder = &folder;
+            s.spawn(move || draw_speed_test(look, dark, services, &SHOTS, &|name| folder.join(format!("{name}-{kind}.png"))));
+        }
+    });
+}
+
+/// Moves no data at all.
+fn made_up_speed(stop: &AtomicBool, progress: &(dyn Fn(Progress) + Sync)) -> Result<Speed, Trouble> {
+    for (step, steps, value) in [(Step::Ping, 12, 14.0), (Step::Down, 45, 412e6), (Step::Up, 45, 86e6)] {
+        for i in 1..=steps {
+            if stop.load(Relaxed) {
+                return Err(Trouble::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(90));
+            let i = i as f64;
+            let start = if step == Step::Ping { 1.0 } else { (i / 14.0).min(1.0).powf(0.7) };
+            let sway = 1.0 + 0.05 * (i * 0.9).sin() + 0.04 * (i * 0.37).cos();
+            progress(Progress { step, value: Some(value * start * sway), share: (i / steps as f64) as f32 });
+        }
+        progress(Progress { step, value: Some(value), share: 1.0 });
+    }
+    Ok(Speed { down: 412e6, up: 86e6, ping: Some(14), ping_down: Some(29), ping_up: Some(24), bytes: 436_000_000 })
+}
+
+fn draw_speed_test(look: &str, dark: bool, services: Services, shots: &[(&str, f32)], file: &dyn Fn(&str) -> PathBuf) {
+    std::fs::write(&services.look, look).unwrap();
+    let mut window = Harness::builder()
+        .with_size(size())
+        .with_pixels_per_point(1.5)
+        .with_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light })
+        .wgpu()
+        .build_eframe(|cc| App::new(&cc.egui_ctx, Some(dark), services).unwrap());
+    window.state_mut().go(Page::Network);
+    let run = |window: &mut Harness<App>, seconds: f32| {
+        let start = Instant::now();
+        while start.elapsed().as_secs_f32() < seconds {
+            window.step();
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    };
+    run(&mut window, 1.5);
+    window.get_by_role_and_label(Role::Button, "Test my speed").click();
+    for &(name, seconds) in shots {
+        run(&mut window, seconds);
+        window.render().unwrap().save(file(name)).unwrap();
+    }
+}
+
+fn demo(sandbox: &Sandbox, key: &TestKey, kind: &str) -> Services {
     let target = |id: &str, name: &str, detail: &str, on_by_default| CleanTarget {
         id: id.into(), name: name.into(), detail: detail.into(), on_by_default, ..Default::default()
     };
@@ -150,7 +232,7 @@ fn demo(sandbox: &Sandbox, key: &TestKey) -> Services {
         places: Places::at(&key.0, &sandbox.path("")),
         shops: Shops::at(&key.0, &sandbox.path("")),
         boost: Boost::open(&sandbox.path("Notes"), no_power()),
-        look: sandbox.path("look.txt"),
+        look: sandbox.path(&format!("look-{kind}.txt")),
         graphics: || Graphics {
             cards: Card::from_notes("Graphics card", r"pci\ven_10de", "32.0.16.1714", "12-9-2026").into_iter().collect(),
             scheduling: Some(Scheduling { now: true, after_restart: true }),

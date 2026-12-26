@@ -9,10 +9,12 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use pc_tune_up::power::Power;
+use pc_tune_up::services::SpeedTest;
+use pc_tune_up::speedtest::{self, Server};
 use pc_tune_up::system::{ProcessMonitor, RunningApp};
 use pc_tune_up::win;
 use windows::Win32::UI::Shell::FOLDERID_System;
@@ -203,4 +205,81 @@ fn serve(mut client: TcpStream, mode: Mode) -> Option<()> {
 /// An address nothing listens on.
 pub fn dead_address() -> String {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string()
+}
+
+/// A stand-in for the servers of the speed test, on this PC. It holds back a little, so its speed is known.
+pub struct SpeedServer {
+    pub at: Server,
+    /// How many bytes went out and came in.
+    pub sent: Arc<AtomicU64>,
+    pub received: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl SpeedServer {
+    /// The speed test of the app, but with this server.
+    pub fn test(&self) -> SpeedTest {
+        let at = self.at.clone();
+        Arc::new(move |stop, progress| speedtest::measure(&at, stop, progress))
+    }
+
+    pub fn start(seconds: f64) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = Server { host: "127.0.0.1".into(), port: listener.local_addr().unwrap().port(), secure: false, ping: "127.0.0.1".into(), seconds };
+        let (sent, received, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let counters = (sent.clone(), received.clone(), stop.clone());
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                if counters.2.load(Ordering::SeqCst) {
+                    return;
+                }
+                let (sent, received) = (counters.0.clone(), counters.1.clone());
+                std::thread::spawn(move || while serve_speed(&client, &sent, &received).is_some() {});
+            }
+        });
+        Self { at, sent, received, stop }
+    }
+}
+
+impl Drop for SpeedServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.at.port));
+    }
+}
+
+/// Answers one request. None once the other side is gone.
+fn serve_speed(mut client: &TcpStream, sent: &AtomicU64, received: &AtomicU64) -> Option<()> {
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        client.read_exact(&mut byte).ok()?;
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).ok()?;
+    let mut buffer = vec![7u8; 32 << 10];
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+    if let Some(rest) = head.strip_prefix("GET /__down?bytes=") {
+        let mut left: usize = rest.split(' ').next()?.parse().ok()?;
+        write!(client, "HTTP/1.1 200 OK\r\nContent-Length: {left}\r\n\r\n").ok()?;
+        while left > 0 {
+            let part = left.min(buffer.len());
+            client.write_all(&buffer[..part]).ok()?;
+            sent.fetch_add(part as u64, Ordering::SeqCst);
+            left -= part;
+            pause();
+        }
+        return Some(());
+    }
+    assert!(head.starts_with("POST /__up "), "{head}");
+    let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: "))?;
+    let mut left: usize = length.parse().ok()?;
+    while left > 0 {
+        let most = left.min(buffer.len());
+        let read = client.read(&mut buffer[..most]).ok().filter(|read| *read > 0)?;
+        received.fetch_add(read as u64, Ordering::SeqCst);
+        left -= read;
+        pause();
+    }
+    client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").ok()
 }

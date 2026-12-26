@@ -10,10 +10,10 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use common::{Mode, Sandbox, StandIn, TestKey, dead_address, set_age};
+use common::{Mode, Sandbox, SpeedServer, StandIn, TestKey, dead_address, set_age};
 use pc_tune_up::advisor::{self, Level, Page};
 use pc_tune_up::care::{self, DriveCare, Job};
 use pc_tune_up::cleaner::{self, Blocker, CleanPath, CleanTarget};
@@ -22,6 +22,7 @@ use pc_tune_up::network::{self, Connection, DnsChoice};
 use pc_tune_up::proxy::{ProxyStore, SavedProxy, parse_address, test_proxy};
 use pc_tune_up::services::Checkup;
 use pc_tune_up::settings::{self, Group, Switches, Tweak};
+use pc_tune_up::speedtest::{self, Server, Step, Trouble};
 use pc_tune_up::startup::{StartupManager, find_task, parse_exe};
 use pc_tune_up::system::{self, ProcessId, ProcessMonitor, RunningApp, Vitals};
 use pc_tune_up::{files, format, win};
@@ -396,11 +397,11 @@ fn large_files_come_largest_first() {
     sandbox.file(r"large\big.bin", 300_000, 1);
     sandbox.file(r"large\sub\bigger.bin", 500_000, 1);
     let roots = [sandbox.path("large")];
-    let found = files::find(&roots, 200_000, 10, &AtomicBool::new(false), &|_, _| {}).unwrap();
+    let found = files::find(&roots, 200_000, 10, &AtomicBool::new(false), &|_, _, _| {}).unwrap();
     let names: Vec<_> = found.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["bigger.bin", "big.bin"]);
     assert!(!win::short_date(found[0].modified).is_empty());
-    assert!(files::find(&roots, 200_000, 10, &AtomicBool::new(true), &|_, _| {}).is_none(), "and the search can be stopped");
+    assert!(files::find(&roots, 200_000, 10, &AtomicBool::new(true), &|_, _, _| {}).is_none(), "and the search can be stopped");
 }
 
 #[test]
@@ -576,4 +577,45 @@ fn numbers_read_well() {
     assert_eq!([0, 1023, 1024, 5 << 20, 999 << 20, 1000 << 20, 3 * GB / 2].map(format::size), ["0 B", "1023 B", "1 KB", "5 MB", "999 MB", "1.0 GB", "1.5 GB"]);
     assert_eq!([format::count(1, "day"), format::count(1_234_567, "file")], ["1 day", "1,234,567 files"]);
     assert_eq!([0.0, 40e3, 60e3, 9.96e6, 54e6, 1e9, 2.5e9].map(format::speed), ["0 Mbps", "0 Mbps", "0.1 Mbps", "10.0 Mbps", "54 Mbps", "1 Gbps", "2.5 Gbps"]);
+}
+
+#[test]
+fn the_speed_test_measures_both_directions() {
+    let server = SpeedServer::start(1.5);
+    let news = Mutex::new(Vec::new());
+    let speed = speedtest::measure(&server.at, &AtomicBool::new(false), &|p| news.lock().unwrap().push(p)).unwrap();
+    // Nothing on this PC is as slow as the server pretends to be, so what it sent and got is what has to come out.
+    for (name, rate, moved) in [("down", speed.down, &server.sent), ("up", speed.up, &server.received)] {
+        let real = moved.load(Ordering::SeqCst) as f64 * 8.0 / 1.5;
+        assert!((0.6..1.6).contains(&(rate / real)), "{name}: {rate:.0} instead of {real:.0}");
+    }
+    assert!(speed.ping.is_some_and(|ms| ms < 20) && speed.ping_down.is_some() && speed.ping_up.is_some());
+    assert!(speed.bytes > 1_000_000);
+    let news = news.into_inner().unwrap();
+    for step in [Step::Ping, Step::Down, Step::Up] {
+        let mut shares = news.iter().filter(|p| p.step == step).map(|p| p.share);
+        assert!(shares.clone().is_sorted() && shares.next_back() == Some(1.0), "{step:?} goes from start to end");
+    }
+}
+
+#[test]
+fn a_speed_test_that_cant_run_says_why() {
+    let server = SpeedServer::start(1.0);
+    let quiet = |_: speedtest::Progress| {};
+    assert_eq!(speedtest::measure(&server.at, &AtomicBool::new(true), &quiet).unwrap_err(), Trouble::Stopped);
+    let port = dead_address().rsplit(':').next().unwrap().parse().unwrap();
+    let dead = Server { port, ..server.at.clone() };
+    assert_eq!(speedtest::measure(&dead, &AtomicBool::new(false), &quiet).unwrap_err(), Trouble::NoAnswer);
+    let refusing = StandIn::start(Mode::NotAProxy);
+    let port = refusing.address.rsplit(':').next().unwrap().parse().unwrap();
+    assert_eq!(speedtest::measure(&Server { port, ..server.at.clone() }, &AtomicBool::new(false), &quiet).unwrap_err(), Trouble::Refused);
+}
+
+/// Uses the real servers and some data, so only when asked for.
+#[test]
+#[ignore]
+fn the_real_speed_test_works() {
+    let speed = speedtest::measure(&Server { seconds: 3.0, ..Server::default() }, &AtomicBool::new(false), &|_| {}).unwrap();
+    println!("{speed:?}\n{:?}", speed.verdict());
+    assert!(speed.down > 1e5 && speed.up > 1e5);
 }

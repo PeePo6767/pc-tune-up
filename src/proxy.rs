@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use std::{fs, io};
 
-use windows::Win32::Foundation::{GetLastError, GlobalFree, HGLOBAL};
+use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Networking::WinInet::{
     INTERNET_OPTION_PER_CONNECTION_OPTION, INTERNET_OPTION_PROXY_SETTINGS_CHANGED, INTERNET_OPTION_REFRESH, INTERNET_PER_CONN,
@@ -14,8 +14,9 @@ use windows::Win32::Networking::WinInet::{
     InternetQueryOptionW, InternetSetOptionW, PROXY_TYPE_AUTO_DETECT, PROXY_TYPE_AUTO_PROXY_URL, PROXY_TYPE_DIRECT, PROXY_TYPE_PROXY,
 };
 use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
-use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::core::{HSTRING, PWSTR};
 
+use crate::web::{Site, Way};
 use crate::{format, win};
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -248,53 +249,18 @@ pub fn test_proxy(address: &str, timeout_ms: i32) -> ProxyResult {
     }
 }
 
-struct Http(*mut c_void);
-
-impl Drop for Http {
-    fn drop(&mut self) {
-        // SAFETY: opened by WinHTTP and closed only here.
-        unsafe { let _ = WinHttpCloseHandle(self.0); }
-    }
-}
-
-impl Http {
-    fn new(handle: *mut c_void) -> Result<Self, u32> {
-        // SAFETY: reads this thread's last error.
-        if handle.is_null() { Err(unsafe { GetLastError() }.0) } else { Ok(Self(handle)) }
-    }
-}
-
 /// Returns the status and the start of the page, or a WinHTTP error code. Every call uses a new connection.
 fn load(proxy: &str, secure: bool, host: &str, path: &str, timeout_ms: i32) -> Result<(u32, String), u32> {
-    let failed = |e: windows::core::Error| e.code().0 as u32 & 0xFFFF;
-    let (proxy, host, path) = (HSTRING::from(proxy), HSTRING::from(host), HSTRING::from(path));
-    // SAFETY: the strings outlive the calls, buffers are as long as they say, and handles close in reverse order.
-    unsafe {
-        let session = Http::new(WinHttpOpen(PCWSTR::null(), WINHTTP_ACCESS_TYPE_NAMED_PROXY, &proxy, PCWSTR::null(), 0))?;
-        WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms).map_err(failed)?;
-        let port = if secure { INTERNET_DEFAULT_HTTPS_PORT } else { INTERNET_DEFAULT_HTTP_PORT };
-        let connection = Http::new(WinHttpConnect(session.0, &host, port, 0))?;
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
-        let request = Http::new(WinHttpOpenRequest(connection.0, windows::core::w!("GET"), &path, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(failed)?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(failed)?;
-
-        let (mut status, mut size) = (0u32, 4u32);
-        WinHttpQueryHeaders(
-            request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(),
-            Some((&raw mut status).cast()), &mut size, std::ptr::null_mut(),
-        ).map_err(failed)?;
-
-        let mut body = Vec::new();
-        let mut buffer = [0u8; 4096];
-        while body.len() < 4096 {
-            let mut read = 0;
-            WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut read).map_err(failed)?;
-            if read == 0 {
-                break;
-            }
-            body.extend_from_slice(&buffer[..read as usize]);
+    let port = if secure { INTERNET_DEFAULT_HTTPS_PORT } else { INTERNET_DEFAULT_HTTP_PORT };
+    let site = Site::open(Way::Proxy(proxy), host, port, secure, timeout_ms)?;
+    let request = site.send("GET", path, 0)?;
+    let status = request.answer()?;
+    let (mut body, mut buffer) = (Vec::new(), [0u8; 4096]);
+    while body.len() < 4096 {
+        match request.read(&mut buffer)? {
+            0 => break,
+            read => body.extend_from_slice(&buffer[..read]),
         }
-        Ok((status, String::from_utf8_lossy(&body).into_owned()))
     }
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }

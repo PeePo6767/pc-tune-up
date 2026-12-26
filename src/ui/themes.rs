@@ -10,7 +10,7 @@ impl App {
         let mut picked = None;
         w::scroll(ui, "themes", |ui| {
             ui.add_space(4.0);
-            w::page_head(ui, "Themes", "Changes how this app looks. Every theme has its own animal, which lives on the Overview. You can pick it up and throw it.");
+            w::page_head(ui, "Themes", "Changes how this app looks. Every theme has its own animal, which comes along to every page. You can pick it up and throw it.");
             ui.add_space(20.0);
             picked = show_cards(ui, self.look, self.dark, self.animate);
             ui.add_space(24.0);
