@@ -53,7 +53,7 @@ impl DriveCare {
     }
 }
 
-fn windows_drive() -> String {
+pub(crate) fn windows_drive() -> String {
     let windows = win::known_folder(&FOLDERID_Windows).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     windows.to_string_lossy().chars().take(2).collect()
 }
@@ -65,7 +65,7 @@ fn file_size(folder: &Path, name: &str) -> u64 {
 }
 
 /// A hard disk has to move its head to reach a file. A solid-state drive does not.
-fn is_solid_state(drive: &str) -> Option<bool> {
+pub(crate) fn is_solid_state(drive: &str) -> Option<bool> {
     let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceSeekPenaltyProperty, QueryType: PropertyStandardQuery, ..Default::default() };
     // Windows fills in the last field with one byte, so read it as plain memory first.
     let mut answer = [0u32; size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>().div_ceil(4)];
@@ -105,10 +105,14 @@ pub enum Job {
     RemoveOldUpdates,
     HibernationOff,
     HibernationOn,
+    /// The graphics card plans its own work, from the next restart on.
+    SchedulingOn,
+    SchedulingOff,
 }
 
 impl Job {
-    pub const ALL: [Self; 4] = [Self::Optimize, Self::RemoveOldUpdates, Self::HibernationOff, Self::HibernationOn];
+    pub const ALL: [Self; 6] =
+        [Self::Optimize, Self::RemoveOldUpdates, Self::HibernationOff, Self::HibernationOn, Self::SchedulingOn, Self::SchedulingOff];
 
     /// How the app names this job to its administrator copy.
     pub fn word(self) -> &'static str {
@@ -117,17 +121,23 @@ impl Job {
             Self::RemoveOldUpdates => "remove-old-updates",
             Self::HibernationOff => "hibernation-off",
             Self::HibernationOn => "hibernation-on",
+            Self::SchedulingOn => "scheduling-on",
+            Self::SchedulingOff => "scheduling-off",
         }
     }
 
     /// The Windows tool that does it, and what to pass along.
     pub fn command(self, drive: &str) -> (&'static str, Vec<String>) {
+        // The same value that the Windows settings change.
+        let scheduling = |value| vec!["add", r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "/v", "HwSchMode", "/t", "REG_DWORD", "/d", value, "/f"];
         let (tool, arguments) = match self {
             // Picks what suits the drive: TRIM for solid-state drives, defragmenting for hard disks.
             Self::Optimize => ("defrag.exe", vec![drive, "/O"]),
             Self::RemoveOldUpdates => ("Dism.exe", vec!["/Online", "/Cleanup-Image", "/StartComponentCleanup"]),
             Self::HibernationOff => ("powercfg.exe", vec!["/hibernate", "off"]),
             Self::HibernationOn => ("powercfg.exe", vec!["/hibernate", "on"]),
+            Self::SchedulingOn => ("reg.exe", scheduling("2")),
+            Self::SchedulingOff => ("reg.exe", scheduling("1")),
         };
         (tool, arguments.into_iter().map(String::from).collect())
     }

@@ -25,13 +25,15 @@ impl App {
         if self.care.busy.is_some() {
             return;
         }
-        self.care.busy = Some(job);
-        self.care.status = match job {
+        let status = match job {
             Job::Optimize => "Optimizing the drive. You can keep using the PC.",
             Job::RemoveOldUpdates => "Removing replaced updates. This can take 10 minutes or more, and you can keep using the PC.",
             Job::HibernationOff => "Turning hibernation off...",
             Job::HibernationOn => "Turning hibernation on...",
-        }.into();
+            Job::SchedulingOn | Job::SchedulingOff => return, // these belong to the Gaming page
+        };
+        self.care.busy = Some(job);
+        self.care.status = status.into();
         let (care, check) = (self.pc.care, self.pc.check);
         let before = self.vitals.as_ref().map_or(0, |v| v.disk_free);
         self.spawn(move || (care(job), check()), move |app, (done, now)| {
@@ -45,6 +47,7 @@ impl App {
                 (Ok(true), Job::HibernationOff) => format!("Hibernation is off. That freed {}.", format::size(old.hibernation)),
                 (Ok(true), Job::HibernationOn) => "Hibernation is on.".into(),
                 (Ok(true), Job::RemoveOldUpdates) => "Replaced updates are gone.".into(),
+                (Ok(true), Job::SchedulingOn | Job::SchedulingOff) => String::new(),
             };
             app.sample_then(move |app| {
                 if !is_done || job != Job::RemoveOldUpdates {
@@ -63,7 +66,7 @@ impl App {
 
     fn ask_for_job(&mut self, job: Job, drive: &DriveCare) {
         let (title, text, yes) = match job {
-            Job::Optimize | Job::HibernationOn => return self.start_job(job),
+            Job::Optimize | Job::HibernationOn | Job::SchedulingOn | Job::SchedulingOff => return self.start_job(job),
             Job::RemoveOldUpdates => (
                 "Remove replaced Windows updates?",
                 "Windows deletes the old versions of files that its updates have replaced. Your own files are not touched.\n\nThis can't be undone, and can take 10 minutes or more.".to_owned(),

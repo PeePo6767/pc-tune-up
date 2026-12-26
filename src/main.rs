@@ -7,7 +7,7 @@ use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use egui::{IconData, ViewportBuilder};
 use pc_tune_up::services::Services;
 use pc_tune_up::ui::App;
-use pc_tune_up::{care, network, remove, win};
+use pc_tune_up::{care, network, remove, system, win};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 fn main() {
@@ -23,6 +23,11 @@ fn main() {
         win::message_box(&format!("Something went wrong, so PC Tune-Up has to close.\n\n{problem}"));
         std::process::exit(1);
     }));
+
+    // With administrator rights, it is more than what is open already.
+    if !win::is_elevated() && system::show_open_window() {
+        return;
+    }
 
     // Follows the Windows theme unless started with --light or --dark.
     let has = |name: &str| arguments.iter().any(|a| a == name);

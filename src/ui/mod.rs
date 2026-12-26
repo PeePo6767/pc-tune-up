@@ -4,6 +4,7 @@ mod care;
 mod chart;
 mod cleanup;
 mod dots;
+mod gaming;
 mod icons;
 mod large;
 mod network;
@@ -37,6 +38,7 @@ use tide::Tide;
 use widgets as w;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
+const SAMPLE_DURING_GAMES: Duration = Duration::from_secs(5);
 const SIDEBAR: f32 = 200.0;
 
 /// Symbols from the Windows icon font, for rows without a real icon.
@@ -45,7 +47,7 @@ const MISSING_SYMBOL: &str = "\u{E7BA}";
 const FILE_SYMBOL: &str = "\u{E8A5}";
 
 /// Page, symbol, name, and the distance to the next one.
-const MENU: [(Page, &str, &str, f32); 9] = [
+const MENU: [(Page, &str, &str, f32); 10] = [
     (Page::Overview, "\u{EC4A}", "Overview", 14.0),
     (Page::Cleanup, "\u{E74D}", "Cleanup", 2.0),
     (Page::Large, "\u{E8B7}", "Large files", 2.0),
@@ -53,6 +55,7 @@ const MENU: [(Page, &str, &str, f32); 9] = [
     (Page::Uninstall, "\u{ECAA}", "Uninstall apps", 2.0),
     (Page::Startup, "\u{E7E8}", "Startup apps", 2.0),
     (Page::Running, "\u{E71D}", "Running apps", 14.0),
+    (Page::Gaming, "\u{E7FC}", "Gaming", 2.0),
     (Page::Network, "\u{E774}", "Network", 2.0),
     (Page::Settings, "\u{E713}", "Speed settings", 0.0),
 ];
@@ -96,6 +99,7 @@ pub struct App {
     uninstall: uninstall::Uninstall,
     startup: startup::Startup,
     running: running::Running,
+    gaming: gaming::Gaming,
     network: network::Network,
     settings: settings::Settings,
 }
@@ -149,12 +153,14 @@ impl App {
             uninstall: Default::default(),
             startup: Default::default(),
             running: Default::default(),
+            gaming: Default::default(),
             network: Default::default(),
             settings: Default::default(),
         };
         app.load_startup();
         app.load_checkup();
         app.scan();
+        app.start_gaming();
         Some(app)
     }
 
@@ -203,8 +209,12 @@ impl App {
         }
         let now = Instant::now();
         if now >= self.next_sample {
-            self.next_sample = now + SAMPLE_EVERY;
-            if !crate::settings::is_minimized(self.window) {
+            let is_minimized = crate::settings::is_minimized(self.window);
+            // During a game, this app is background work as well.
+            let is_playing = self.gaming.status.game.is_some() && !self.gaming.status.ending;
+            let is_away = is_playing && (is_minimized || !self.ctx.input(|i| i.focused));
+            self.next_sample = now + if is_away { SAMPLE_DURING_GAMES } else { SAMPLE_EVERY };
+            if !is_minimized || self.gaming.is_watching() {
                 self.sample();
                 if self.page == Page::Network {
                     self.sample_network();
@@ -223,9 +233,14 @@ impl App {
 
     /// Looks at the PC again, whatever else is going on, and then runs `then`.
     fn sample_then(&self, then: impl FnOnce(&mut App) + Send + 'static) {
-        let read = self.pc.read.clone();
-        self.spawn(move || read(), |app, reading| {
+        let (read, boost) = (self.pc.read.clone(), self.pc.boost.clone());
+        self.spawn(move || {
+            let reading = read();
+            let status = boost.update(&reading.apps);
+            (reading, status)
+        }, |app, (reading, status)| {
             app.show_reading(reading);
+            app.show_boost(status);
             then(app);
         });
     }
@@ -258,6 +273,7 @@ impl App {
             Page::Startup => self.load_startup(),
             Page::Settings => self.load_settings(),
             Page::Running => self.update_running(true),
+            Page::Gaming => self.open_gaming(),
             Page::Network => self.open_network(),
             Page::Cleanup => self.scan(),
             Page::Large => self.open_large(),
@@ -294,6 +310,7 @@ impl App {
                 Page::Uninstall => self.show_uninstall(ui),
                 Page::Startup => self.show_startup(ui),
                 Page::Running => self.show_running(ui),
+                Page::Gaming => self.show_gaming(ui),
                 Page::Network => self.show_network(ui),
                 Page::Settings => self.show_settings(ui),
             }
@@ -441,6 +458,7 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.stop_search();
         self.stop_waiting();
+        self.pc.boost.close();
     }
 }
 

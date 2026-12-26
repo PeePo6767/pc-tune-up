@@ -5,12 +5,14 @@ use std::{fs, io};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Power::{ACCESS_SCHEME, PowerEnumerate, PowerGetActiveScheme, PowerReadFriendlyName, PowerSetActiveScheme};
+use windows::Win32::UI::Accessibility::{SKF_HOTKEYACTIVE, STICKYKEYS, STICKYKEYS_FLAGS};
 use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, GUID, HSTRING};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
+use crate::nvidia::{self, Scope, Setting};
 use crate::win::{self, LocalMemory};
 
 #[derive(Clone, Debug)]
@@ -23,10 +25,10 @@ pub struct PowerPlan {
     pub active: bool,
 }
 
-const BALANCED: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
-const HIGH: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
+pub(crate) const BALANCED: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
+pub(crate) const HIGH: GUID = GUID::from_u128(0x8c5e7fda_e8bf_4a96_9a85_a6e23a8c635c);
 const ULTIMATE: GUID = GUID::from_u128(0xe9a42b02_d5df_448d_aa00_03f14749eb61);
-const SAVER: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f20b4a);
+pub(crate) const SAVER: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f20b4a);
 
 pub fn power_plans() -> Vec<PowerPlan> {
     let active = active_plan();
@@ -55,7 +57,7 @@ pub fn power_plans() -> Vec<PowerPlan> {
     plans
 }
 
-fn active_plan() -> Option<GUID> {
+pub(crate) fn active_plan() -> Option<GUID> {
     let mut plan = std::ptr::null_mut();
     // SAFETY: Windows allocates the id, and it is freed after copying.
     unsafe {
@@ -92,6 +94,19 @@ pub enum Tweak {
     GameMode,
     WindowedGames,
     GameCapture,
+    StickyKeys,
+    MouseAcceleration,
+    EndTask,
+    LowLatency,
+    FullPower,
+}
+
+/// The page a switch is on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Group {
+    Windows,
+    Games,
+    Nvidia,
 }
 
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -100,24 +115,48 @@ const GAME_BAR: &str = r"Software\Microsoft\GameBar";
 const GAME_STORE: &str = r"System\GameConfigStore";
 const GRAPHICS: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
 const SUGGESTIONS: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+const TASKBAR: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings";
 const USUAL_MENU_DELAY: u32 = 400;
+/// What Windows calls its two thresholds and the acceleration.
+const USUAL_MOUSE: [i32; 3] = [6, 10, 1];
 
 impl Tweak {
-    pub const ALL: [Self; 7] =
-        [Self::Animations, Self::MenuDelay, Self::Transparency, Self::Suggestions, Self::GameMode, Self::WindowedGames, Self::GameCapture];
+    pub const ALL: [Self; 12] = [
+        Self::Animations, Self::MenuDelay, Self::Transparency, Self::Suggestions, Self::GameMode, Self::WindowedGames, Self::GameCapture, Self::StickyKeys,
+        Self::MouseAcceleration, Self::EndTask, Self::LowLatency, Self::FullPower,
+    ];
 
     /// The ones this version of Windows has.
     pub fn available() -> impl Iterator<Item = Self> {
         const WINDOWS_11: u32 = 22000;
+        const WINDOWS_11_2023: u32 = 22631;
         let version = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
         let build: String = version.and_then(|key| key.get_value("CurrentBuildNumber")).unwrap_or_default();
-        let is_new = build.parse().is_ok_and(|b: u32| b >= WINDOWS_11);
-        Self::ALL.into_iter().filter(move |t| is_new || *t != Self::WindowedGames)
+        let build: u32 = build.parse().unwrap_or(0);
+        Self::ALL.into_iter().filter(move |t| match t {
+            Self::WindowedGames => build >= WINDOWS_11,
+            Self::EndTask => build >= WINDOWS_11_2023,
+            Self::LowLatency | Self::FullPower => nvidia::is_here(),
+            _ => true,
+        })
+    }
+
+    pub fn group(self) -> Group {
+        match self {
+            Self::Animations | Self::MenuDelay | Self::Transparency | Self::Suggestions => Group::Windows,
+            Self::LowLatency | Self::FullPower => Group::Nvidia,
+            _ => Group::Games,
+        }
+    }
+
+    /// Whether one button may change it together with others. The rest are a matter of taste, or have a price.
+    pub fn is_for_everyone(self) -> bool {
+        !matches!(self, Self::MouseAcceleration | Self::EndTask | Self::LowLatency | Self::FullPower)
     }
 
     /// The position that makes the PC faster.
     pub fn fast(self) -> bool {
-        matches!(self, Self::GameMode | Self::WindowedGames)
+        matches!(self, Self::GameMode | Self::WindowedGames | Self::EndTask | Self::LowLatency | Self::FullPower)
     }
 
     pub fn name(self) -> &'static str {
@@ -129,6 +168,11 @@ impl Tweak {
             Self::GameMode => "Game Mode",
             Self::WindowedGames => "Optimizations for windowed games",
             Self::GameCapture => "Game capture (Xbox Game Bar)",
+            Self::StickyKeys => "Sticky Keys shortcut",
+            Self::MouseAcceleration => "Mouse acceleration",
+            Self::EndTask => "End task on the taskbar",
+            Self::LowLatency => "Low latency",
+            Self::FullPower => "Full power in games",
         }
     }
 
@@ -141,6 +185,11 @@ impl Tweak {
             Self::GameMode => "Best left on. Holds back Windows updates and background work while you play.",
             Self::WindowedGames => "Best left on. Games in a window respond faster. Restart a game to notice it.",
             Self::GameCapture => "Turn off if you never record games. Can improve frame rates.",
+            Self::StickyKeys => "Turn off so that pressing Shift five times doesn't throw you out of a game. Sticky Keys itself stays in the Windows settings.",
+            Self::MouseAcceleration => "Turn off so the same hand movement always moves your aim equally far. The pointer feels different at first.",
+            Self::EndTask => "Adds End task to the right-click menu of an app on the taskbar, to close a frozen game.",
+            Self::LowLatency => "The processor prepares one picture ahead instead of several, so games answer sooner. Can cost a few pictures per second.",
+            Self::FullPower => "The card stays at full speed as long as a game runs, which helps against stutter. It uses more power and gets warmer.",
         }
     }
 
@@ -153,6 +202,11 @@ impl Tweak {
             Self::GameMode => read_number(GAME_BAR, "AutoGameModeEnabled", 1) != 0,
             Self::WindowedGames => graphics_options().split(';').any(|o| o.trim() == "SwapEffectUpgradeEnable=1"),
             Self::GameCapture => read_number(GAME_DVR, "AppCaptureEnabled", 1) != 0 && read_number(GAME_STORE, "GameDVR_Enabled", 1) != 0,
+            Self::StickyKeys => sticky_keys().dwFlags.contains(SKF_HOTKEYACTIVE),
+            Self::MouseAcceleration => mouse()[2] != 0,
+            Self::EndTask => read_number(TASKBAR, "TaskbarEndTask", 0) != 0,
+            Self::LowLatency => nvidia::read(Setting::LowLatency, Scope::Everything).unwrap_or(false),
+            Self::FullPower => nvidia::read(Setting::FullPower, Scope::Everything).unwrap_or(false),
         }
     }
 
@@ -195,6 +249,27 @@ impl Tweak {
                 store(GAME_DVR, "AppCaptureEnabled")?;
                 store(GAME_STORE, "GameDVR_Enabled")
             }
+            Self::StickyKeys => {
+                let mut keys = sticky_keys();
+                let shortcut = if on { SKF_HOTKEYACTIVE.0 } else { 0 };
+                keys.dwFlags = STICKYKEYS_FLAGS(keys.dwFlags.0 & !SKF_HOTKEYACTIVE.0 | shortcut);
+                // SAFETY: the setting is this struct, with its size filled in.
+                unsafe {
+                    SystemParametersInfoW(SPI_SETSTICKYKEYS, keys.cbSize, Some((&raw mut keys).cast()), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE).map_err(|e| e.message())
+                }
+            }
+            Self::MouseAcceleration => {
+                let mut values = match (on, mouse()) {
+                    (false, _) => [0; 3],
+                    (true, [_, _, 0]) => USUAL_MOUSE,
+                    (true, own) => own,
+                };
+                // SAFETY: the setting is three numbers.
+                unsafe { SystemParametersInfoW(SPI_SETMOUSE, 0, Some(values.as_mut_ptr().cast()), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE).map_err(|e| e.message()) }
+            }
+            Self::EndTask => store(TASKBAR, "TaskbarEndTask"),
+            Self::LowLatency => nvidia::write(Setting::LowLatency, on, Scope::Everything),
+            Self::FullPower => nvidia::write(Setting::FullPower, on, Scope::Everything),
         }
     }
 }
@@ -231,13 +306,18 @@ impl Default for Switches {
 }
 
 impl Switches {
-    /// The ones that are not in their fastest position.
-    pub fn slow(&self) -> Vec<Tweak> {
-        Tweak::available().filter(|t| (self.read)(*t) != t.fast()).collect()
+    /// The ones that one button can put in their fastest position, and that are not there yet.
+    pub fn slow(&self, group: Group) -> Vec<Tweak> {
+        Tweak::available().filter(|t| t.group() == group && t.is_for_everyone() && (self.read)(*t) != t.fast()).collect()
     }
 
-    /// The settings from before `speed_up`. Empty when there is nothing to put back.
-    pub fn remembered(&self) -> Vec<(Tweak, bool)> {
+    /// Whether there are settings from before `speed_up` to go back to.
+    pub fn can_put_back(&self, group: Group) -> bool {
+        self.remembered().iter().any(|(t, _)| t.group() == group)
+    }
+
+    /// The settings from before `speed_up`.
+    fn remembered(&self) -> Vec<(Tweak, bool)> {
         let bytes = fs::read(&self.before).unwrap_or_default();
         let known = |line: &str| {
             let (name, value) = line.split_once('=')?;
@@ -255,15 +335,23 @@ impl Switches {
                 before.push((tweak, (self.read)(tweak)));
             }
         }
-        let lines: String = before.iter().map(|(t, on)| format!("{t:?}={}\r\n", if *on { "on" } else { "off" })).collect();
-        let folder = self.before.parent().map_or(Ok(()), fs::create_dir_all);
-        folder.and_then(|()| fs::write(&self.before, lines)).map_err(|e| e.to_string())?;
+        self.remember(&before)?;
         self.write_all(tweaks.iter().map(|t| (*t, t.fast())))
     }
 
-    pub fn put_back(&self) -> Result<(), String> {
-        self.write_all(self.remembered().into_iter())?;
-        fs::remove_file(&self.before).map_err(|e| e.to_string())
+    pub fn put_back(&self, group: Group) -> Result<(), String> {
+        let (these, others): (Vec<_>, Vec<_>) = self.remembered().into_iter().partition(|(t, _)| t.group() == group);
+        self.write_all(these.into_iter())?;
+        self.remember(&others)
+    }
+
+    fn remember(&self, all: &[(Tweak, bool)]) -> Result<(), String> {
+        if all.is_empty() {
+            return fs::remove_file(&self.before).map_err(|e| e.to_string());
+        }
+        let lines: String = all.iter().map(|(t, on)| format!("{t:?}={}\r\n", if *on { "on" } else { "off" })).collect();
+        let folder = self.before.parent().map_or(Ok(()), fs::create_dir_all);
+        folder.and_then(|()| fs::write(&self.before, lines)).map_err(|e| e.to_string())
     }
 
     /// Goes on after a failure, so one stubborn setting doesn't hold up the rest.
@@ -271,6 +359,20 @@ impl Switches {
         let failed: Vec<String> = all.filter_map(|(t, on)| (self.write)(t, on).err().map(|why| format!("{}: {why}", t.name()))).collect();
         if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
     }
+}
+
+fn sticky_keys() -> STICKYKEYS {
+    let mut keys = STICKYKEYS { cbSize: size_of::<STICKYKEYS>() as u32, ..Default::default() };
+    // SAFETY: the setting is this struct, with its size filled in.
+    unsafe { let _ = SystemParametersInfoW(SPI_GETSTICKYKEYS, keys.cbSize, Some((&raw mut keys).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); }
+    keys
+}
+
+fn mouse() -> [i32; 3] {
+    let mut values = USUAL_MOUSE;
+    // SAFETY: the setting is three numbers, which is what the pointer leads to.
+    let read = unsafe { SystemParametersInfoW(SPI_GETMOUSE, 0, Some(values.as_mut_ptr().cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    if read.is_ok() { values } else { USUAL_MOUSE }
 }
 
 /// In thousandths of a second.

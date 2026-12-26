@@ -21,6 +21,7 @@ pub enum Page {
     Uninstall,
     Startup,
     Running,
+    Gaming,
     Network,
     Settings,
 }

@@ -5,11 +5,17 @@ use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
+use pc_tune_up::power::Power;
+use pc_tune_up::system::{ProcessMonitor, RunningApp};
+use pc_tune_up::win;
+use windows::Win32::UI::Shell::FOLDERID_System;
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
@@ -41,6 +47,45 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+pub const BELOW_NORMAL: u32 = 0x4000;
+
+/// A copy of a console program under its own name, so nothing else is in its group.
+pub struct Dummy {
+    child: Child,
+    name: String,
+}
+
+impl Dummy {
+    pub fn start(sandbox: &Sandbox, name: &str) -> Self {
+        let copy = sandbox.path(&format!("{name}.exe"));
+        if !copy.exists() {
+            fs::copy(win::known_folder(&FOLDERID_System).unwrap().join("ping.exe"), &copy).unwrap();
+        }
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let child = Command::new(&copy).args(["-n", "60", "127.0.0.1"]).creation_flags(NO_WINDOW | BELOW_NORMAL).stdout(Stdio::null()).spawn().unwrap();
+        let dummy = Self { child, name: name.into() };
+        std::thread::sleep(Duration::from_millis(300)); // until the console next to it is there too
+        dummy
+    }
+
+    pub fn look(&self) -> RunningApp {
+        ProcessMonitor::default().read().into_iter().find(|a| a.process == self.name).unwrap()
+    }
+}
+
+impl Drop for Dummy {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        std::thread::sleep(Duration::from_millis(300)); // Windows can hold a program file for a moment after it ends
+    }
+}
+
+/// Power settings that nothing can change.
+pub fn no_power() -> Power {
+    Power { read: || None, write: |_| Err("Not in a test.".into()), faster: |_| None }
 }
 
 /// Works for files and folders.

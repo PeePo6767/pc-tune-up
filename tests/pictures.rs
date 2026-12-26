@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, TestKey, install};
+use common::{Sandbox, TestKey, install, no_power};
 use egui_kittest::Harness;
 use pc_tune_up::advisor::Page;
 use pc_tune_up::apps::Places;
+use pc_tune_up::boost::Boost;
 use pc_tune_up::care::DriveCare;
 use pc_tune_up::cleaner::{self, CleanResult, CleanTarget};
+use pc_tune_up::games::Shops;
+use pc_tune_up::graphics::{Card, Graphics, Scheduling};
 use pc_tune_up::hardware::{Hardware, MemorySpeed, Screen};
 use pc_tune_up::proxy::ProxyStore;
 use pc_tune_up::services::{Checkup, Reading, Services};
@@ -52,6 +55,19 @@ fn draw() {
         }
         entry.set_value("EstimatedSize", &(megabytes as u32 * 1024)).unwrap();
     }
+    // Games from two stores, and one without any.
+    key.create(r"Valve\Steam").set_value("SteamPath", &sandbox.path("Steam").to_str().unwrap()).unwrap();
+    for (id, name, folder, megabytes, days_ago, icon) in [(101, "Mountain Racer", "Racer", 64_300, 1, "mstsc"), (102, "Deep Sea Diver", "Diver", 21_400, 6, "osk")] {
+        let played = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() - days_ago * 86_400;
+        let text = format!("\"appid\" \"{id}\"\n\"name\" \"{name}\"\n\"installdir\" \"{folder}\"\n\"LastPlayed\" \"{played}\"\n\"SizeOnDisk\" \"{}\"\n", megabytes * MB);
+        sandbox.file(&format!(r"Steam\steamapps\common\{folder}\game.exe"), 10, 0);
+        std::fs::write(sandbox.path(&format!(r"Steam\steamapps\appmanifest_{id}.acf")), text).unwrap();
+        let icon = win::known_folder(&FOLDERID_System).unwrap().join(format!("{icon}.exe"));
+        key.create(&format!(r"Microsoft\Windows\CurrentVersion\Uninstall\Steam App {id}")).set_value("DisplayIcon", &icon.to_str().unwrap()).unwrap();
+    }
+    let tower = sandbox.file(r"Games\Tower Builder.exe", 10, 0);
+    Shops::at(&key.0, &sandbox.path("")).add(&tower).unwrap();
+    Boost::open(&sandbox.path("Notes"), no_power()).turn(true).unwrap();
     for dark in [true, false] {
         let mut window = Harness::builder()
             .with_size([1100.0, 800.0])
@@ -62,7 +78,7 @@ fn draw() {
         for step in 0..60 {
             window.state_mut().show_reading(reading(step));
         }
-        for (page, name) in [(Page::Overview, "overview"), (Page::Cleanup, "cleanup"), (Page::Running, "running"), (Page::Uninstall, "uninstall")] {
+        for (page, name) in [(Page::Overview, "overview"), (Page::Cleanup, "cleanup"), (Page::Running, "running"), (Page::Gaming, "gaming"), (Page::Uninstall, "uninstall")] {
             window.state_mut().go(page);
             let start = Instant::now();
             while start.elapsed() < Duration::from_millis(600) || window.state().is_settling() {
@@ -118,6 +134,13 @@ fn demo(sandbox: &Sandbox, key: &TestKey) -> Services {
         },
         care: |_| Ok(false),
         places: Places::at(&key.0, &sandbox.path("")),
+        shops: Shops::at(&key.0, &sandbox.path("")),
+        boost: Boost::open(&sandbox.path("Notes"), no_power()),
+        graphics: || Graphics {
+            cards: Card::from_notes("Graphics card", r"pci\ven_10de", "32.0.16.1714", "12-9-2026").into_iter().collect(),
+            scheduling: Some(Scheduling { now: true, after_restart: true }),
+            ..Default::default()
+        },
         ..Services::real()
     }
 }
@@ -136,7 +159,7 @@ fn reading(step: u32) -> Reading {
         },
         cpu: (0.19 + 0.09 * wave).max(0.04),
         apps: vec![
-            app("browser", "Web browser", "magnify.exe", 2300, 0.021, 24),
+            app("msedge", "Web browser", "magnify.exe", 2300, 0.021, 24),
             app("photos", "Photo editor", "charmap.exe", 890, 0.048, 1),
             app("explorer", "Windows Explorer", "", 412, 0.004, 1),
             app("svchost", "Windows services", "", 388, 0.003, 71),
@@ -159,6 +182,7 @@ fn app(process: &str, name: &str, icon: &str, megabytes: u64, cpu: f64, count: u
         slowed: process == "notepad",
         path,
         memory: megabytes * MB,
+        windows: Vec::new(),
         cpu,
         ids: (1..=count).map(|pid| ProcessId { pid, created: 0 }).collect(),
     }

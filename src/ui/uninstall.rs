@@ -511,7 +511,7 @@ impl App {
                             let stack = w::Stack::new(ui, what, &detail, ui.available_width() - 84.0 - 24.0 - VALUE - button);
                             let area = w::row(ui, i == 0, 12.0, stack.height().max(30.0));
                             let middle = area.center().y;
-                            if w::tick_box(ui, area.left(), middle, row.on, !found.removing, &format!("{what}: {detail}")) {
+                            if ui.push_id(i, |ui| w::tick_box(ui, area.left(), middle, row.on, !found.removing, &format!("{what}: {detail}"))).inner {
                                 row.on = !row.on;
                             }
                             w::sign(ui, area.left() + 38.0, middle, symbol);

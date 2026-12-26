@@ -11,7 +11,10 @@ use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::FOLDERID_Windows;
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE, WS_EX_TOOLWINDOW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
+    SW_RESTORE, SetForegroundWindow, ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
 use windows::core::{BOOL, HSTRING, PWSTR};
 
 use crate::win::{self, Owned};
@@ -86,6 +89,14 @@ pub struct ProcessId {
     pub created: i64,
 }
 
+/// The main window of a process.
+#[derive(Clone, Default, Debug)]
+pub struct Window {
+    pub title: String,
+    /// Not always the path of its app, because all programs with the same file name count as one app.
+    pub program: Option<PathBuf>,
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct RunningApp {
     /// Without ".exe".
@@ -96,6 +107,8 @@ pub struct RunningApp {
     pub memory: u64,
     pub cpu: f64,
     pub can_close: bool,
+    /// Empty when it has no window to show.
+    pub windows: Vec<Window>,
     /// Lets everything else go first, as set by `slow_down` or by Task Manager's efficiency mode.
     pub slowed: bool,
     pub ids: Vec<ProcessId>,
@@ -225,6 +238,7 @@ impl ProcessMonitor {
         let now = Instant::now();
         let elapsed = self.last_time.replace(now).map(|t| (now - t).as_secs_f64() * 1e7);
         let processes = snapshot();
+        let mut windows = main_windows();
         let mut groups: HashMap<String, RunningApp> = HashMap::new();
         let mut times = HashMap::with_capacity(processes.len());
 
@@ -256,6 +270,7 @@ impl ProcessMonitor {
             });
             app.memory += p.memory;
             app.can_close &= can_close;
+            app.windows.extend(windows.remove(&p.pid).map(|title| Window { title, program: id.path.clone() }));
             app.slowed &= p.priority == IDLE_PRIORITY;
             app.ids.push(ProcessId { pid: p.pid, created: p.created });
             if let (Some(elapsed), Some(&(created, cpu))) = (elapsed, self.last.get(&p.pid))
@@ -291,37 +306,49 @@ fn is_throttled(pid: u32) -> bool {
     read.is_ok() && state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0
 }
 
-/// The priority each process had before it was slowed down.
-pub type Priorities = Vec<(ProcessId, PROCESS_CREATION_FLAGS)>;
+/// How a process ran before it was slowed down. Browsers slow down some of their own, and that should stay so.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Pace {
+    pub id: ProcessId,
+    pub priority: u32,
+    /// Which speed settings the process has chosen itself, and what it chose.
+    pub throttling: [u32; 2],
+    /// How long its memory is kept when memory runs out, from 1 to 5.
+    pub memory: u32,
+}
 
 /// Keeps an app open but lets everything else go first: the lowest priority, on the processor's efficient cores.
-/// This is what Task Manager calls efficiency mode. It ends when the app is closed, or with `full_speed`.
-/// Returns the old priorities, or None when Windows refused every process.
-pub fn slow_down(app: &RunningApp) -> Option<Priorities> {
+/// This is what Task Manager calls efficiency mode. When memory runs out, its memory also goes first.
+/// It ends when the app is closed, or with `full_speed`.
+/// Returns how it ran before, or None when Windows refused every process.
+pub fn slow_down(app: &RunningApp) -> Option<Vec<Pace>> {
     let mut before = Vec::new();
     for id in &app.ids {
         // SAFETY: the handle is open, and was checked to be the process the user chose.
         if let Opened::Yes(process) = open_same(*id, PROCESS_SET_INFORMATION) {
-            let old = unsafe { GetPriorityClass(process.0) };
+            let old = Pace { id: *id, priority: unsafe { GetPriorityClass(process.0) }, throttling: throttling(&process), memory: memory_priority(&process) };
             if unsafe { SetPriorityClass(process.0, IDLE_PRIORITY_CLASS) }.is_ok() {
-                throttle(&process, true);
-                before.push((*id, PROCESS_CREATION_FLAGS(old)));
+                throttle(&process, [PROCESS_POWER_THROTTLING_EXECUTION_SPEED; 2]);
+                keep_memory(&process, MEMORY_PRIORITY_LOW.0.min(old.memory));
+                before.push(old);
             }
         }
     }
     (!before.is_empty()).then_some(before)
 }
 
-/// Undoes `slow_down`. A process without a known old priority gets the normal one.
+/// Undoes `slow_down`. A process without a known old pace gets the normal one.
 /// Returns false when Windows refused every process.
-pub fn full_speed(app: &RunningApp, before: &Priorities) -> bool {
+pub fn full_speed(app: &RunningApp, before: &[Pace]) -> bool {
     let mut done = false;
     for id in &app.ids {
         if let Opened::Yes(process) = open_same(*id, PROCESS_SET_INFORMATION) {
-            let old = before.iter().find(|(known, _)| known == id).map(|(_, priority)| *priority).filter(|p| p.0 != 0);
+            let usual = Pace { id: *id, priority: NORMAL_PRIORITY_CLASS.0, throttling: [0; 2], memory: MEMORY_PRIORITY_NORMAL.0 };
+            let old = before.iter().find(|pace| pace.id == *id && pace.priority != 0).copied().unwrap_or(usual);
             // SAFETY: the handle is open, and was checked to be the process the user chose.
-            if unsafe { SetPriorityClass(process.0, old.unwrap_or(NORMAL_PRIORITY_CLASS)) }.is_ok() {
-                throttle(&process, false);
+            if unsafe { SetPriorityClass(process.0, PROCESS_CREATION_FLAGS(old.priority)) }.is_ok() {
+                throttle(&process, old.throttling);
+                keep_memory(&process, old.memory);
                 done = true;
             }
         }
@@ -330,23 +357,46 @@ pub fn full_speed(app: &RunningApp, before: &Priorities) -> bool {
 }
 
 /// Windows 10 before 2017 has no such setting, and then the priority alone does the work.
-fn throttle(process: &Owned, on: bool) {
-    let mask = if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 }; // 0 leaves the choice to Windows again
-    let state = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: mask, StateMask: mask };
+/// Zeros leave the choice to Windows.
+fn throttle(process: &Owned, [control, state]: [u32; 2]) {
+    let state = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: control, StateMask: state };
     // SAFETY: the struct is a local, and the handle is open.
     unsafe { let _ = SetProcessInformation(process.0, ProcessPowerThrottling, (&raw const state).cast(), size_of_val(&state) as u32); }
 }
 
-fn identify(pid: u32, created: i64) -> Identity {
+fn throttling(process: &Owned) -> [u32; 2] {
+    let mut state = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ..Default::default() };
+    // SAFETY: the struct is a local with its version filled in, and the handle is open.
+    let read = unsafe { GetProcessInformation(process.0, ProcessPowerThrottling, (&raw mut state).cast(), size_of_val(&state) as u32) };
+    if read.is_ok() { [state.ControlMask, state.StateMask] } else { [0; 2] }
+}
+
+fn memory_priority(process: &Owned) -> u32 {
+    let mut memory = MEMORY_PRIORITY_INFORMATION::default();
+    // SAFETY: the struct is a local, and the handle is open.
+    let read = unsafe { GetProcessInformation(process.0, ProcessMemoryPriority, (&raw mut memory).cast(), size_of_val(&memory) as u32) };
+    if read.is_ok() { memory.MemoryPriority.0 } else { MEMORY_PRIORITY_NORMAL.0 }
+}
+
+fn keep_memory(process: &Owned, priority: u32) {
+    let memory = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY(priority) };
+    // SAFETY: the struct is a local, and the handle is open.
+    unsafe { let _ = SetProcessInformation(process.0, ProcessMemoryPriority, (&raw const memory).cast(), size_of_val(&memory) as u32); }
+}
+
+fn program_of(pid: u32) -> Option<PathBuf> {
     // SAFETY: the buffer is as long as it says.
-    let path = unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().map(Owned).and_then(|process| {
-            let mut buffer = [0u16; 1024];
-            let mut size = buffer.len() as u32;
-            QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size).ok()?;
-            Some(PathBuf::from(win::text(&buffer)))
-        })
-    };
+    unsafe {
+        let process = Owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        let mut buffer = [0u16; 1024];
+        let mut size = buffer.len() as u32;
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size).ok()?;
+        Some(PathBuf::from(win::text(&buffer)))
+    }
+}
+
+fn identify(pid: u32, created: i64) -> Identity {
+    let path = program_of(pid);
     let description = path.as_deref().and_then(|p| win::about(p).description);
     Identity { created, path, description }
 }
@@ -412,12 +462,7 @@ fn ask_windows_to_close(pids: &[u32]) {
         // SAFETY: `pids` points at the slice below, which outlives the enumeration.
         unsafe {
             let pids = &*(pids.0 as *const &[u32]);
-            let mut pid = 0;
-            GetWindowThreadProcessId(window, Some(&mut pid));
-            // Many apps have helper windows that count as visible but never show. Closing those can break the app.
-            let is_helper = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
-            let is_main = IsWindowVisible(window).as_bool() && !is_helper && GetWindow(window, GW_OWNER).map_or(true, |owner| owner.is_invalid());
-            if is_main && pids.contains(&pid) {
+            if owner_of_main(window).is_some_and(|pid| pids.contains(&pid)) {
                 let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
@@ -425,4 +470,62 @@ fn ask_windows_to_close(pids: &[u32]) {
     }
     // SAFETY: the callback only runs during this call.
     unsafe { let _ = EnumWindows(Some(each), LPARAM(&raw const pids as isize)); }
+}
+
+/// The process behind a window, or None when it isn't the main window of an app.
+fn owner_of_main(window: HWND) -> Option<u32> {
+    // SAFETY: asking about a window that is gone is allowed, and fails.
+    unsafe {
+        // Many apps have helper windows that count as visible but never show. Closing those can break the app.
+        // The taskbar tells them apart the same way.
+        let style = WINDOW_EX_STYLE(GetWindowLongPtrW(window, GWL_EXSTYLE) as u32);
+        let is_helper = style.0 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 != 0 && !style.contains(WS_EX_APPWINDOW);
+        let is_main = IsWindowVisible(window).as_bool() && !is_helper && GetWindow(window, GW_OWNER).map_or(true, |owner| owner.is_invalid());
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        (is_main && pid != 0).then_some(pid)
+    }
+}
+
+/// Brings the window of this same program to the front when it is open already. Two would get in each other's way
+/// during a game. Returns whether there was one.
+pub fn show_open_window() -> bool {
+    unsafe extern "system" fn each(window: HWND, found: LPARAM) -> BOOL {
+        let own = std::process::id();
+        let is_other = owner_of_main(window).is_some_and(|pid| pid != own && program_of(pid).is_some_and(|p| Some(p) == program_of(own)));
+        if is_other {
+            // SAFETY: `found` points at the local below, which outlives the enumeration.
+            unsafe {
+                *(found.0 as *mut bool) = true;
+                if IsIconic(window).as_bool() {
+                    let _ = ShowWindow(window, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(window);
+            }
+        }
+        (!is_other).into()
+    }
+    let mut found = false;
+    // SAFETY: the callback only runs during this call.
+    unsafe { let _ = EnumWindows(Some(each), LPARAM(&raw mut found as isize)); }
+    found
+}
+
+/// The title of one main window for each process that has any.
+fn main_windows() -> HashMap<u32, String> {
+    unsafe extern "system" fn each(window: HWND, titles: LPARAM) -> BOOL {
+        if let Some(pid) = owner_of_main(window) {
+            let mut title = [0u16; 128];
+            // SAFETY: `titles` points at the map below, which outlives the enumeration. The buffer is as long as it says.
+            unsafe {
+                GetWindowTextW(window, &mut title);
+                (*(titles.0 as *mut HashMap<u32, String>)).entry(pid).or_insert_with(|| win::text(&title));
+            }
+        }
+        true.into()
+    }
+    let mut titles = HashMap::new();
+    // SAFETY: the callback only runs during this call.
+    unsafe { let _ = EnumWindows(Some(each), LPARAM(&raw mut titles as isize)); }
+    titles
 }

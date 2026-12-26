@@ -7,7 +7,7 @@ use egui::{Align2, Rect, Ui, pos2};
 use super::theme::theme;
 use super::{App, WINDOWS_SYMBOL, widgets as w};
 use crate::format;
-use crate::system::{self, Priorities, RunningApp};
+use crate::system::{self, Pace, RunningApp};
 
 const SHOWN: usize = 30;
 
@@ -22,8 +22,8 @@ pub struct Running {
     status: String,
     /// The pointer or the keyboard is on the list.
     in_use: bool,
-    /// How important each process was to Windows before this app slowed it down.
-    before: Priorities,
+    /// How each process ran before this app slowed it down.
+    before: Vec<Pace>,
 }
 
 impl App {
@@ -69,7 +69,7 @@ impl App {
         let (done, news) = if app.slowed {
             let news = format!("{} runs at full speed again.", app.name);
             let done = system::full_speed(&app, &self.running.before);
-            self.running.before.retain(|(id, _)| !app.ids.contains(id));
+            self.running.before.retain(|pace| !app.ids.contains(&pace.id));
             (done, news)
         } else {
             let before = system::slow_down(&app);
@@ -160,14 +160,17 @@ impl App {
                     let cpu = w::one_line(ui, &cpu, w::FIGURE, t.ink, CPU);
                     w::put(ui, Align2::RIGHT_CENTER, pos2(area.right() - ACTION - PACE, middle), cpu);
                     if app.can_close {
-                        let button = w::Button::new("Close").name(format!("Close {}", app.name)).show(ui, Align2::RIGHT_CENTER, area.right_center());
+                        let button = w::Button::new("Close").name(format!("Close {}", app.name));
+                        // Different programs can have the same name.
+                        let button = ui.push_id(&app.process, |ui| button.show(ui, Align2::RIGHT_CENTER, area.right_center())).inner;
                         focused |= button.has_focus();
                         if button.clicked() {
                             close = Some(app.clone());
                         }
                         let text = if app.slowed { "Full speed" } else { "Slow down" };
                         let beside = pos2(button.rect.left() - 8.0, middle);
-                        let button = w::Button::new(text).name(format!("{text}: {}", app.name)).show(ui, Align2::RIGHT_CENTER, beside);
+                        let button = w::Button::new(text).name(format!("{text}: {}", app.name));
+                        let button = ui.push_id(&app.process, |ui| button.show(ui, Align2::RIGHT_CENTER, beside)).inner;
                         focused |= button.has_focus();
                         if button.clicked() {
                             pace = Some(app.clone());

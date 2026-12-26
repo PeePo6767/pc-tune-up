@@ -1,6 +1,6 @@
 [package]
 name = "pc-tune-up"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2024"
 license = "MIT"
 description = "A small, honest tune-up app for Windows: cleanup, uninstalling, startup apps, memory, large files, DNS and proxies."
@@ -26,6 +26,7 @@ features = [
     "Foundation",
     "Foundation_Collections",
     "Management_Deployment",
+    "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_Globalization",
@@ -38,6 +39,7 @@ features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Environment",
@@ -56,6 +58,8 @@ features = [
     "Win32_System_Time",
     "Win32_System_Variant",
     "Win32_System_WindowsProgramming",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",

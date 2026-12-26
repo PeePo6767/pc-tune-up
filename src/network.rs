@@ -156,6 +156,76 @@ pub fn ping(address: &str) -> Option<u32> {
     }
 }
 
+// ---- Lag ----------------------------------------------------------------------------------
+
+/// Many quick questions to the router and to the internet at the same time. None for one that got no answer.
+#[derive(Clone, Default, Debug)]
+pub struct Lag {
+    pub kind: Kind,
+    pub router: Vec<Option<u32>>,
+    pub internet: Vec<Option<u32>>,
+}
+
+/// What a list of answers says, in thousandths of a second.
+struct Steadiness {
+    typical: u32,
+    /// How much one answer differs from the next, on average.
+    sway: u32,
+    lost: usize,
+}
+
+impl Lag {
+    /// Takes about four seconds. None when offline.
+    pub fn measure() -> Option<Self> {
+        let link = Connection::read()?;
+        let ask = |address: String| {
+            std::thread::spawn(move || {
+                (0..30).map(|_| {
+                    let answer = ping(&address);
+                    std::thread::sleep(Duration::from_millis(100));
+                    answer
+                }).collect::<Vec<_>>()
+            })
+        };
+        let router = link.router.clone().map(ask);
+        let internet = ask("1.1.1.1".into());
+        Some(Self { kind: link.kind, router: router.and_then(|r| r.join().ok()).unwrap_or_default(), internet: internet.join().ok()? })
+    }
+
+    /// What it means for games: in short, and then in full.
+    pub fn verdict(&self) -> (&'static str, String) {
+        let Some(internet) = steadiness(&self.internet) else {
+            return ("No answer", "Nothing on the internet answered. A VPN or the firewall of your router may block this check.".into());
+        };
+        let measured = format!("The internet answers in {} ms, give or take {} ms.", internet.typical, internet.sway);
+        let is_shaky = |s: &Steadiness, sway| s.lost >= 2 || s.sway > sway;
+        if !is_shaky(&internet, 8) {
+            return match internet.typical {
+                ..=60 => ("Good for games", format!("{measured} Lag in a game then comes from its own server, or from the PC.")),
+                _ => ("Steady, but slow", format!("{measured} A VPN, a mobile connection or a long way to the provider adds that much. Choose game servers close to you.")),
+            };
+        }
+        let lost = if internet.lost > 0 { format!(" {} of {} got no answer at all.", internet.lost, self.internet.len()) } else { String::new() };
+        // Many routers are slow to answer when they are asked themselves, so only blame the way there when both are shaky.
+        let near = steadiness(&self.router).is_some_and(|router| is_shaky(&router, 5));
+        match (near, self.kind) {
+            (true, Kind::WiFi) => ("Your Wi-Fi causes lag", format!("{measured}{lost} The way to your router is already shaky. A network cable fixes that best. Otherwise, move closer or use the 5 GHz network.")),
+            (true, _) => ("The way to your router causes lag", format!("{measured}{lost} Try another cable or another port, and restart the router.")),
+            (false, _) => ("Your internet connection is shaky", format!("{measured}{lost} The way to your router is fine, so look for downloads on other devices, or ask your provider.")),
+        }
+    }
+}
+
+fn steadiness(answers: &[Option<u32>]) -> Option<Steadiness> {
+    let times: Vec<u32> = answers.iter().flatten().copied().collect();
+    let mut sorted = times.clone();
+    sorted.sort_unstable();
+    let typical = *sorted.get(sorted.len() / 2)?;
+    let steps: u32 = times.windows(2).map(|two| two[0].abs_diff(two[1])).sum();
+    let sway = (steps as f64 / (times.len() as f64 - 1.0).max(1.0)).round() as u32;
+    Some(Steadiness { typical, sway, lost: answers.len() - times.len() })
+}
+
 // ---- DNS ----------------------------------------------------------------------------------
 
 #[derive(Clone, PartialEq, Eq, Debug)]

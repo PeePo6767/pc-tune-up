@@ -11,12 +11,14 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, FILETIME, HANDLE,
 use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::Storage::FileSystem::{FileTimeToLocalFileTime, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken, WaitForSingleObject};
 use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::UI::Shell::{
-    FOLDERID_System, KF_FLAG_DONT_VERIFY, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
+    FOLDERID_RoamingAppData, FOLDERID_System, FOLDERID_Windows, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog,
+    IFileOpenDialog, KF_FLAG_DONT_VERIFY, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, ShellExecuteExW,
 };
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, MB_ICONERROR, MB_OK, MessageBoxW, SM_CXICON, SM_CXSMICON,
@@ -60,11 +62,44 @@ pub fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
+/// Where this app keeps its own notes.
+pub fn own_folder() -> PathBuf {
+    known_folder(&FOLDERID_RoamingAppData).unwrap_or_default().join("PC Tune-Up")
+}
+
 /// The time now, in the 100-nanosecond steps since 1601 that Windows uses for files.
 pub fn now() -> u64 {
     const UNIX_EPOCH_IN_FILETIME: u64 = 116_444_736_000_000_000;
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     UNIX_EPOCH_IN_FILETIME + (since.as_nanos() / 100) as u64
+}
+
+/// Seconds since 1970 in those same steps.
+pub fn from_unix(seconds: u64) -> u64 {
+    (seconds + 11_644_473_600) * 10_000_000
+}
+
+/// Whether a program belongs to Windows itself.
+pub fn is_in_windows(program: &Path) -> bool {
+    let windows = known_folder(&FOLDERID_Windows).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    program.to_string_lossy().to_lowercase().starts_with(&format!("{}\\", windows.to_string_lossy().to_lowercase()))
+}
+
+/// Lets the user choose a program. Returns None when they change their mind.
+pub fn pick_program(window: isize) -> Option<PathBuf> {
+    // SAFETY: standard dialog, used on this thread only. The strings outlive the calls, and Windows' own is freed after copying.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Programs"), pszSpec: w!("*.exe;*.lnk") }]).ok()?;
+        dialog.SetTitle(w!("Choose the program of the game")).ok()?;
+        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT).ok()?;
+        dialog.Show((window != 0).then_some(HWND(window as *mut _))).ok()?;
+        let raw = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = PathBuf::from(OsString::from_wide(raw.as_wide()));
+        CoTaskMemFree(Some(raw.0 as *const _));
+        Some(path)
+    }
 }
 
 pub const FILETIME_PER_DAY: u64 = 24 * 60 * 60 * 10_000_000;
@@ -161,14 +196,15 @@ pub enum Started {
     Refused,
 }
 
-fn start(verb: PCWSTR, file: &str, arguments: &str) -> Result<Started, String> {
-    let (file, arguments) = (HSTRING::from(file), HSTRING::from(arguments));
+fn start(verb: PCWSTR, file: &str, arguments: &str, folder: &str) -> Result<Started, String> {
+    let (file, arguments, folder) = (HSTRING::from(file), HSTRING::from(arguments), HSTRING::from(folder));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
         lpVerb: verb,
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(arguments.as_ptr()),
+        lpDirectory: PCWSTR(folder.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
@@ -182,18 +218,24 @@ fn start(verb: PCWSTR, file: &str, arguments: &str) -> Result<Started, String> {
 
 /// Opens a file, program or settings page the way double-clicking would.
 pub fn open(file: &str, arguments: &str) -> Result<(), String> {
-    start(PCWSTR::null(), file, arguments).map(|_| ())
+    start(PCWSTR::null(), file, arguments, "").map(|_| ())
+}
+
+/// The same for a program that expects to run in its own folder, as games do.
+pub fn open_at_home(file: &str, arguments: &str) -> Result<(), String> {
+    let folder = Path::new(file).parent().filter(|f| f.is_dir()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    start(PCWSTR::null(), file, arguments, &folder).map(|_| ())
 }
 
 /// The same, for a program whose end matters.
 pub fn start_program(file: &str, arguments: &str) -> Result<Started, String> {
-    start(PCWSTR::null(), file, arguments)
+    start(PCWSTR::null(), file, arguments, "")
 }
 
 /// Starts this app again with administrator rights. Windows asks the user first.
 pub fn start_as_admin(arguments: &str) -> Result<Started, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    start(w!("runas"), &me.to_string_lossy(), arguments)
+    start(w!("runas"), &me.to_string_lossy(), arguments, "")
 }
 
 /// Makes one change that needs administrator rights: `here` when the app has them, or else in a copy of the app

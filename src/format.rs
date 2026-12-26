@@ -45,3 +45,11 @@ pub fn speed(bits_per_second: f64) -> String {
         format!("{mbps:.1} Mbps")
     }
 }
+
+/// The first few names, and how many more there are.
+pub fn names(all: &[&str], most: usize) -> String {
+    match all.len().checked_sub(most) {
+        None | Some(0) => all.join(", "),
+        Some(more) => format!("{} and {more} more", all[..most].join(", ")),
+    }
+}

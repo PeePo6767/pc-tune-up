@@ -139,7 +139,7 @@ impl App {
                     let size = w::one_line(ui, &file.size, w::FIGURE, t.ink, SIZE);
                     w::put(ui, Align2::RIGHT_CENTER, pos2(right - ACTION, middle), size);
                     let button = w::Button::new("Show in folder").name(format!("Show in folder {}", file.name));
-                    if button.show(ui, Align2::RIGHT_CENTER, pos2(right, middle)).clicked() {
+                    if ui.push_id(i, |ui| button.show(ui, Align2::RIGHT_CENTER, pos2(right, middle)).clicked()).inner {
                         open = Some(format!("/select,\"{}\"", file.path.display()));
                     }
                 }

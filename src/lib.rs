@@ -2,13 +2,18 @@
 
 pub mod advisor;
 pub mod apps;
+pub mod boost;
 pub mod care;
 pub mod cleaner;
 pub mod files;
 pub mod format;
+pub mod games;
+pub mod graphics;
 pub mod hardware;
 pub mod leftovers;
 pub mod network;
+pub mod nvidia;
+pub mod power;
 pub mod proxy;
 pub mod remove;
 pub mod services;

@@ -21,7 +21,7 @@ use pc_tune_up::hardware::{self, Hardware, MemorySpeed, Screen};
 use pc_tune_up::network::{self, Connection, DnsChoice};
 use pc_tune_up::proxy::{ProxyStore, SavedProxy, parse_address, test_proxy};
 use pc_tune_up::services::Checkup;
-use pc_tune_up::settings::{self, Switches, Tweak};
+use pc_tune_up::settings::{self, Group, Switches, Tweak};
 use pc_tune_up::startup::{StartupManager, find_task, parse_exe};
 use pc_tune_up::system::{self, ProcessId, ProcessMonitor, RunningApp, Vitals};
 use pc_tune_up::{files, format, win};
@@ -289,12 +289,12 @@ fn an_app_can_be_slowed_down_and_sped_up() {
     let app = look();
     let before = system::slow_down(&app);
     let slowed = look().slowed;
-    let known = before.as_ref().is_some_and(|b| b.len() == 1 && b[0].1.0 == BELOW_NORMAL);
+    let known = before.as_ref().is_some_and(|b| b.len() == 1 && b[0].priority == BELOW_NORMAL && b[0].memory == 5);
     let stale = RunningApp { ids: vec![ProcessId { created: app.ids[0].created - 1, ..app.ids[0] }], ..app.clone() };
-    let refuses_stale = !system::full_speed(&stale, &Vec::new()) && look().slowed;
-    let restored = system::full_speed(&app, &before.unwrap_or_default());
+    let refuses_stale = !system::full_speed(&stale, &[]) && look().slowed;
+    let restored = system::full_speed(&app, before.as_deref().unwrap_or_default());
     let again = system::slow_down(&look()).unwrap_or_default();
-    let is_back = again.first().is_some_and(|b| b.1.0 == BELOW_NORMAL);
+    let is_back = again == before.unwrap_or_default();
     dummy.kill().unwrap();
     dummy.wait().unwrap();
     assert!(!app.slowed, "an ordinary app is not shown as slowed down");
@@ -320,6 +320,8 @@ fn drive_jobs_use_only_fixed_commands() {
         "Dism.exe /Online /Cleanup-Image /StartComponentCleanup",
         "powercfg.exe /hibernate off",
         "powercfg.exe /hibernate on",
+        r"reg.exe add HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers /v HwSchMode /t REG_DWORD /d 2 /f",
+        r"reg.exe add HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers /v HwSchMode /t REG_DWORD /d 1 /f",
     ]);
     for bad in [&[][..], &["format"], &["optimize", "D:"], &["optimize & calc"], &[""]] {
         let arguments: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
@@ -363,7 +365,18 @@ fn the_real_program_opens_and_closes_when_asked() {
     let list = ProcessMonitor::default().read();
     let id = *list.iter().flat_map(|a| &a.ids).find(|i| i.pid == program.id()).unwrap();
     let app = RunningApp { ids: vec![id], ..Default::default() };
-    // Its window takes a moment to appear, and only then can it be asked.
+    // Its window takes a moment to appear. From then on, starting it again only brings that window to the front.
+    let has_window = || ProcessMonitor::default().read().iter().any(|a| !a.windows.is_empty() && a.ids.contains(&id));
+    let is_open = (0..100).any(|_| has_window() || { std::thread::sleep(Duration::from_millis(100)); false });
+    if is_open && !win::is_elevated() {
+        let mut second = Command::new(env!("CARGO_BIN_EXE_pc-tune-up")).spawn().unwrap();
+        let done = (0..100).any(|_| second.try_wait().unwrap().is_some() || { std::thread::sleep(Duration::from_millis(50)); false });
+        if !done {
+            second.kill().unwrap();
+            program.kill().unwrap();
+        }
+        assert!(done && has_window(), "a second copy leaves, and the first one stays");
+    }
     let closed = (0..60).any(|_| system::close(&app, false, Duration::from_millis(500)) == 0);
     if !closed {
         program.kill().unwrap();
@@ -387,7 +400,8 @@ fn large_files_come_largest_first() {
 
 #[test]
 fn settings_can_be_read_and_written_back() {
-    for tweak in Tweak::ALL {
+    // The NVIDIA driver has a check of its own, which stays away from the real settings.
+    for tweak in Tweak::ALL.into_iter().filter(|t| t.group() != Group::Nvidia) {
         let before = tweak.read();
         tweak.write(before).unwrap();
         assert_eq!(tweak.read(), before, "{}", tweak.name());
@@ -426,20 +440,24 @@ fn the_fastest_settings_can_be_undone() {
 
     // The folder for the note can't be made where a file is in the way.
     let blocked = Switches { read, write, before: sandbox.file("file", 1, 0).join("before.txt") };
-    assert!(blocked.speed_up(&blocked.slow()).is_err() && is_as_before(), "nothing changes when the old settings can't be noted");
+    assert!(blocked.speed_up(&blocked.slow(Group::Windows)).is_err() && is_as_before(), "nothing changes when the old settings can't be noted");
 
     let switches = Switches { read, write, before: sandbox.path(r"new\before.txt") };
-    assert!(switches.remembered().is_empty() && switches.slow().contains(&Tweak::Animations) && !switches.slow().contains(&Tweak::GameMode));
-    switches.speed_up(&switches.slow()).unwrap();
-    assert!(switches.slow().is_empty(), "every switch is in its fastest position");
+    let slow = || [Group::Windows, Group::Games].map(|g| switches.slow(g)).concat();
+    assert!(!switches.can_put_back(Group::Windows) && slow().contains(&Tweak::Animations) && !slow().contains(&Tweak::GameMode));
+    switches.speed_up(&slow()).unwrap();
+    assert!(slow().is_empty(), "every switch is in its fastest position");
+    assert!(!read(Tweak::FullPower) && !read(Tweak::EndTask), "what is a matter of taste stays as it is");
     write(Tweak::Transparency, true).unwrap();
-    switches.speed_up(&switches.slow()).unwrap();
+    switches.speed_up(&slow()).unwrap();
     write(Tweak::Animations, true).unwrap();
-    switches.speed_up(&switches.slow()).unwrap();
+    switches.speed_up(&slow()).unwrap();
     let again = Switches { ..switches.clone() }; // as after a restart
-    again.put_back().unwrap();
+    again.put_back(Group::Windows).unwrap();
+    assert!(!read(Tweak::GameCapture) && again.can_put_back(Group::Games) && !again.can_put_back(Group::Windows), "each page puts back its own");
+    again.put_back(Group::Games).unwrap();
     assert!(read(Tweak::Animations) && read(Tweak::GameMode) && read(Tweak::GameCapture), "the first settings come back, not later ones");
-    assert!(again.remembered().is_empty(), "and there is nothing left to put back");
+    assert!(!again.can_put_back(Group::Games) && !again.before.exists(), "and there is nothing left to put back");
 }
 
 #[test]

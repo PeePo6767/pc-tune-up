@@ -6,14 +6,27 @@ use super::theme::theme;
 use super::{App, widgets as w};
 use crate::format;
 use crate::hardware::Hardware;
-use crate::settings::{self, PowerPlan, Switches, Tweak};
+use crate::settings::{self, Group, PowerPlan, Switches, Tweak};
 
 #[derive(Default)]
 pub struct Settings {
     plans: Vec<PowerPlan>,
     tweaks: Vec<(Tweak, bool)>,
-    /// There are settings from before "Use fastest settings" to go back to.
-    can_put_back: bool,
+    /// The pages with settings from before one button changed them all.
+    can_put_back: Vec<Group>,
+}
+
+impl Settings {
+    pub(super) fn has(&self, group: Group) -> bool {
+        self.tweaks.iter().any(|(t, _)| t.group() == group)
+    }
+}
+
+/// What the user clicked in a group of switches.
+pub(super) enum Picked {
+    One(Tweak),
+    SpeedUp,
+    PutBack,
 }
 
 impl App {
@@ -23,10 +36,28 @@ impl App {
         self.load_checkup();
     }
 
-    fn load_tweaks(&mut self) {
+    pub(super) fn load_tweaks(&mut self) {
         let switches = &self.pc.switches;
-        self.settings.tweaks = Tweak::available().map(|t| (t, (switches.read)(t))).collect();
-        self.settings.can_put_back = !switches.remembered().is_empty();
+        self.settings.tweaks.retain(|(t, _)| t.group() == Group::Nvidia);
+        self.settings.tweaks.extend(Tweak::available().filter(|t| t.group() != Group::Nvidia).map(|t| (t, (switches.read)(t))));
+        self.settings.can_put_back = [Group::Windows, Group::Games].into_iter().filter(|g| switches.can_put_back(*g)).collect();
+    }
+
+    /// The driver takes its time to answer, so it is asked without holding up the window.
+    pub(super) fn load_driver_tweaks(&mut self) {
+        let read = self.pc.switches.read;
+        self.spawn_in_order(move || Tweak::available().filter(|t| t.group() == Group::Nvidia).map(|t| (t, read(t))).collect::<Vec<_>>(), |app, now| {
+            app.settings.tweaks.retain(|(t, _)| t.group() != Group::Nvidia);
+            app.settings.tweaks.extend(now);
+        });
+    }
+
+    pub(super) fn change_switches(&mut self, group: Group, picked: Picked) {
+        match picked {
+            Picked::One(tweak) => self.flip_tweak(tweak),
+            Picked::SpeedUp => self.ask_for_speed(group),
+            Picked::PutBack => self.change_all(move |switches| switches.put_back(group)),
+        }
     }
 
     fn choose_plan(&mut self, index: usize) {
@@ -43,11 +74,11 @@ impl App {
         });
     }
 
-    fn flip_tweak(&mut self, index: usize) {
-        let (tweak, on) = &mut self.settings.tweaks[index];
+    fn flip_tweak(&mut self, tweak: Tweak) {
+        let Some((_, on)) = self.settings.tweaks.iter_mut().find(|(t, _)| *t == tweak) else { return };
         *on = !*on;
         // Windows tells every open window about the change and waits for them, this one included.
-        let (tweak, on, switches) = (*tweak, *on, self.pc.switches.clone());
+        let (on, switches) = (*on, self.pc.switches.clone());
         self.spawn_in_order(move || ((switches.write)(tweak, on), (switches.read)(tweak)), move |app, (done, now)| {
             if let Err(why) = done {
                 app.tell(format!("Windows would not change that setting. {why}"));
@@ -72,8 +103,8 @@ impl App {
         });
     }
 
-    fn ask_for_speed(&mut self) {
-        let slow = self.pc.switches.slow();
+    fn ask_for_speed(&mut self, group: Group) {
+        let slow = self.pc.switches.slow(group);
         let names: Vec<String> = slow.iter().map(|t| format!("•  {}: {}", t.name(), if t.fast() { "on" } else { "off" })).collect();
         let text = format!("{}\n\nYour settings are remembered, so you can put them back later.", names.join("\n"));
         self.ask("Use the fastest settings?", text, "Change them", "Cancel", move |app, yes| {
@@ -84,32 +115,14 @@ impl App {
     }
 
     pub(super) fn show_settings(&mut self, ui: &mut Ui) {
-        let (mut plan, mut tweak) = (None, None);
-        let (mut speed_up, mut put_back, mut open_display) = (false, false, false);
+        let (mut plan, mut picked, mut open_display) = (None, None, false);
         w::scroll(ui, "settings", |ui| {
             ui.add_space(4.0);
             w::page_head(ui, "Speed settings", "Windows settings that affect speed. Changes apply straight away and can be switched back.");
             w::section(ui, "Power plan", 24.0, 12.0);
             plan = show_plans(ui, &self.settings.plans);
-            w::section(ui, "Effects and games", 32.0, 12.0);
-            w::list(ui, |ui| {
-                let slow = self.settings.tweaks.iter().filter(|(t, on)| *on != t.fast()).count() as u64;
-                let detail = match slow {
-                    0 => "Every switch below is already in its fastest position.".into(),
-                    1 => "1 switch below is not in its fastest position.".into(),
-                    n => format!("{n} switches below are not in their fastest position."),
-                };
-                speed_up = w::action_row(ui, true, "\u{E945}", "Everything at once", &detail, w::Button::new("Use fastest settings").enabled(slow > 0));
-                if self.settings.can_put_back {
-                    let detail = "Returns the switches to how they were before you used the fastest settings.";
-                    put_back = w::action_row(ui, false, "\u{E81C}", "Your earlier settings", detail, w::Button::new("Put them back"));
-                }
-                for (i, (t, on)) in self.settings.tweaks.iter().enumerate() {
-                    if w::switch_row(ui, false, symbol(*t), t.name(), t.detail(), *on, true) {
-                        tweak = Some(i);
-                    }
-                }
-            });
+            w::section(ui, "Effects", 32.0, 12.0);
+            w::list(ui, |ui| picked = show_switches(ui, &self.settings, Group::Windows));
             if let Some(checkup) = &self.checkup {
                 open_display = show_hardware(ui, &checkup.hardware);
             }
@@ -118,19 +131,45 @@ impl App {
         if let Some(index) = plan {
             self.choose_plan(index);
         }
-        if let Some(index) = tweak {
-            self.flip_tweak(index);
-        }
-        if speed_up {
-            self.ask_for_speed();
-        }
-        if put_back {
-            self.change_all(Switches::put_back);
+        if let Some(picked) = picked {
+            self.change_switches(Group::Windows, picked);
         }
         if open_display {
             self.open("ms-settings:display-advanced", "");
         }
     }
+}
+
+/// The switches of one group, and a button for all of them where that makes sense.
+pub(super) fn show_switches(ui: &mut Ui, settings: &Settings, group: Group) -> Option<Picked> {
+    let mut picked = None;
+    let tweaks: Vec<(Tweak, bool)> = settings.tweaks.iter().filter(|(t, _)| t.group() == group).copied().collect();
+    let for_everyone = tweaks.iter().any(|(t, _)| t.is_for_everyone());
+    if for_everyone {
+        let slow = tweaks.iter().filter(|(t, on)| t.is_for_everyone() && *on != t.fast()).count();
+        let (has_taste, few) = (tweaks.iter().any(|(t, _)| !t.is_for_everyone()), slow == 1);
+        let detail = match slow {
+            0 if has_taste => "Everything that is better for everyone is set. The rest is up to you.".into(),
+            0 => "Every switch below is already in its fastest position.".into(),
+            _ if few => "1 switch below is not in its fastest position.".into(),
+            n => format!("{n} switches below are not in their fastest position."),
+        };
+        if w::action_row(ui, true, "\u{E945}", "Everything at once", &detail, w::Button::new("Use fastest settings").enabled(slow > 0)) {
+            picked = Some(Picked::SpeedUp);
+        }
+    }
+    if settings.can_put_back.contains(&group) {
+        let detail = "Returns the switches to how they were before you used the fastest settings.";
+        if w::action_row(ui, false, "\u{E81C}", "Your earlier settings", detail, w::Button::new("Put them back")) {
+            picked = Some(Picked::PutBack);
+        }
+    }
+    for (i, (t, on)) in tweaks.into_iter().enumerate() {
+        if w::switch_row(ui, i == 0 && !for_everyone, symbol(t), t.name(), t.detail(), on, true) {
+            picked = Some(Picked::One(t));
+        }
+    }
+    picked
 }
 
 fn symbol(tweak: Tweak) -> &'static str {
@@ -142,6 +181,11 @@ fn symbol(tweak: Tweak) -> &'static str {
         Tweak::GameMode => "\u{E7FC}",
         Tweak::WindowedGames => "\u{E8A7}",
         Tweak::GameCapture => "\u{E714}",
+        Tweak::StickyKeys => "\u{E765}",
+        Tweak::MouseAcceleration => "\u{E962}",
+        Tweak::EndTask => "\u{E711}",
+        Tweak::LowLatency => "\u{E916}",
+        Tweak::FullPower => "\u{E945}",
     }
 }
 
@@ -186,33 +230,37 @@ fn show_hardware(ui: &mut Ui, hardware: &Hardware) -> bool {
     if hardware.screens.is_empty() && hardware.memory.is_none() {
         return false;
     }
-    let mut open = false;
     w::section(ui, "Hardware", 32.0, 12.0);
-    w::list(ui, |ui| {
-        for (i, screen) in hardware.screens.iter().enumerate() {
-            let name = if hardware.screens.len() > 1 { format!("Screen {}", i + 1) } else { "Screen".into() };
-            if screen.is_held_back() {
-                let detail = format!(
-                    "Runs at {} Hz but can do {} Hz. Choose the higher refresh rate for smoother games and scrolling. On a battery, it uses more power.",
-                    screen.now, screen.best
-                );
-                open |= ui.push_id(("screen", i), |ui| w::action_row(ui, i == 0, "\u{E7F4}", &name, &detail, w::Button::new("Open display settings"))).inner;
-            } else {
-                w::text_row(ui, i == 0, "\u{E7F4}", &name, &format!("Runs at {} Hz, the most it can do at this resolution.", screen.now));
-            }
+    w::list(ui, |ui| show_hardware_rows(ui, hardware, true, false))
+}
+
+/// The screens and the memory, or only those that run below their full speed.
+pub(super) fn show_hardware_rows(ui: &mut Ui, hardware: &Hardware, mut first: bool, only_slow: bool) -> bool {
+    let mut open = false;
+    for (i, screen) in hardware.screens.iter().enumerate().filter(|(_, s)| !only_slow || s.is_held_back()) {
+        let name = if hardware.screens.len() > 1 { format!("Screen {}", i + 1) } else { "Screen".into() };
+        if screen.is_held_back() {
+            let detail = format!(
+                "Runs at {} Hz but can do {} Hz. Choose the higher refresh rate for smoother games and scrolling. On a battery, it uses more power.",
+                screen.now, screen.best
+            );
+            open |= ui.push_id(("screen", i), |ui| w::action_row(ui, first, "\u{E7F4}", &name, &detail, w::Button::new("Open display settings"))).inner;
+        } else {
+            w::text_row(ui, first, "\u{E7F4}", &name, &format!("Runs at {} Hz, the most it can do at this resolution.", screen.now));
         }
-        if let Some(memory) = hardware.memory {
-            let now = format::number(memory.now.into());
-            let detail = if memory.is_held_back() {
-                format!(
-                    "Runs at {now} MT/s but is rated for {}. Turning on XMP or EXPO in the PC's BIOS usually fixes that, and helps games most. Not every PC has it.",
-                    format::number(memory.rated.into())
-                )
-            } else {
-                format!("Runs at {now} MT/s, as fast as it should.")
-            };
-            w::text_row(ui, hardware.screens.is_empty(), "\u{E964}", "Memory", &detail);
-        }
-    });
+        first = false;
+    }
+    if let Some(memory) = hardware.memory.filter(|m| !only_slow || m.is_held_back()) {
+        let now = format::number(memory.now.into());
+        let detail = if memory.is_held_back() {
+            format!(
+                "Runs at {now} MT/s but is rated for {}. Turning on XMP or EXPO in the PC's BIOS usually fixes that, and helps games most. Not every PC has it.",
+                format::number(memory.rated.into())
+            )
+        } else {
+            format!("Runs at {now} MT/s, as fast as it should.")
+        };
+        w::text_row(ui, first, "\u{E964}", "Memory", &detail);
+    }
     open
 }

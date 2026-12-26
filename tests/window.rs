@@ -3,27 +3,35 @@
 mod common;
 
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Mode, Sandbox, StandIn, TestKey, dead_address, install};
+use common::{Dummy, Mode, Sandbox, StandIn, TestKey, dead_address, install, no_power};
 use egui::{Key, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pc_tune_up::advisor::Page;
 use pc_tune_up::apps::Places;
+use pc_tune_up::boost::Boost;
 use pc_tune_up::care::{DriveCare, Job};
 use pc_tune_up::cleaner::{CleanPath, CleanResult, CleanTarget};
+use pc_tune_up::games::Shops;
+use pc_tune_up::graphics::{Card, Graphics, Scheduling};
+use pc_tune_up::hardware::{Hardware, MemorySpeed, Screen};
+use pc_tune_up::network::{Kind, Lag};
+use pc_tune_up::power::{Power, PowerState};
 use pc_tune_up::proxy::{ProxyState, ProxyStore, WindowsProxy};
 use pc_tune_up::services::{Checkup, Reading, Services};
 use pc_tune_up::settings::{Switches, Tweak, animations_on};
 use pc_tune_up::startup::StartupManager;
-use pc_tune_up::system::{ProcessMonitor, Vitals};
+use pc_tune_up::system::{ProcessMonitor, RunningApp, Vitals, Window};
 use pc_tune_up::ui::App;
 use pc_tune_up::win;
 use windows::Win32::UI::Shell::FOLDERID_System;
+use windows::core::GUID;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
 
@@ -40,6 +48,13 @@ fn harmless(sandbox: &Sandbox, key: &TestKey) -> Services {
         switches: Switches { read: |_| true, write: |_, _| Err("Not in a test.".into()), before: sandbox.path("before.txt") },
         care: |_| Err("Not in a test.".into()),
         places: Places::at(&key.0, &sandbox.path("")),
+        shops: Shops::at(&key.0, &sandbox.path("")),
+        boost: Boost::open(&sandbox.path("Notes"), no_power()),
+        graphics: Graphics::default,
+        lag: || None,
+        play: |_, _| Err("Not in a test.".into()),
+        pick_program: |_| None,
+        restart_driver: || Err("Not in a test.".into()),
         ..Services::real()
     }
 }
@@ -103,6 +118,7 @@ fn every_page_opens_from_the_menu() {
         ("Uninstall apps", "No apps found"),
         ("Startup apps", "No apps start with Windows"),
         ("Running apps", "Biggest memory users first."),
+        ("Gaming", "No games found."),
         ("Network", "DNS server"),
         ("Speed settings", "Power plan"),
         ("Large files", "The 100 biggest files over 250 MB."),
@@ -384,6 +400,196 @@ fn hibernation_is_turned_off_only_after_a_yes() {
     assert_eq!(jobs().last(), Some(&Job::Optimize), "removing updates asks first too");
 }
 
+/// The whole Gaming page: a game that seems to run, a real program that is held back, and stand-ins for the rest.
+#[test]
+fn a_game_gets_more_of_the_pc_while_it_runs() {
+    static PLAYING: AtomicBool = AtomicBool::new(false);
+    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static PICK: Mutex<Option<PathBuf>> = Mutex::new(None);
+    static POWER: Mutex<u128> = Mutex::new(1);
+    fn state(plan: u128) -> PowerState {
+        PowerState { plan: GUID::from_u128(plan), mode: GUID::zeroed() }
+    }
+    let power = Power {
+        read: || Some(state(*POWER.lock().unwrap())),
+        write: |now| { *POWER.lock().unwrap() = now.plan.to_u128(); Ok(()) },
+        faster: |now| (now == state(1)).then(|| state(2)),
+    };
+    let (sandbox, key) = (Sandbox::new("gaming"), TestKey::new("gaming"));
+    let program = sandbox.file(r"Games\Hill Racer.exe", 10, 0);
+    let dummy = Dummy::start(&sandbox, "pctuneup-window");
+    let shown = dummy.look().name;
+    let game = RunningApp { process: "Hill Racer".into(), path: Some(program.clone()), windows: vec![Window { title: "Hill Racer".into(), program: Some(program.clone()) }], can_close: true, ..Default::default() };
+    let look = || {
+        let mut apps = ProcessMonitor::default().read();
+        apps.retain(|a| a.process == "pctuneup-window");
+        // Small helpers without a window are not on offer.
+        apps.iter_mut().for_each(|a| a.windows = vec![Window::default()]);
+        apps
+    };
+    let read = move || {
+        let mut apps = look();
+        apps.extend(PLAYING.load(SeqCst).then(|| game.clone()));
+        Reading { vitals: Vitals::read(), cpu: 0.0, apps }
+    };
+    let services = Services {
+        read: Arc::new(read),
+        boost: Boost::open(&sandbox.path("Notes"), power),
+        pick_program: |_| PICK.lock().unwrap().clone(),
+        play: |file, _| { OPENED.lock().unwrap().push(file.into()); Ok(()) },
+        ..harmless(&sandbox, &key)
+    };
+    let boost = services.boost.clone();
+    let mut window = open(services);
+    window.state_mut().go(Page::Gaming);
+    wait_for(&mut window, "No games found.");
+    assert!(!is_on(&window, "Game boost"), "off until the user wants it");
+
+    // The game is added, after a program that can't be one.
+    *PICK.lock().unwrap() = Some(win::known_folder(&FOLDERID_System).unwrap().join("notepad.exe"));
+    press(&mut window, "Add a game");
+    wait_for(&mut window, "That program is a part of Windows.");
+    press(&mut window, "OK");
+    *PICK.lock().unwrap() = Some(program.clone());
+    press(&mut window, "Add a game");
+    wait_for(&mut window, "Added by you");
+
+    press(&mut window, "Choose apps");
+    wait_for(&mut window, &shown);
+    click(&mut window, Role::CheckBox, &shown);
+    press(&mut window, "Done");
+    wait_for(&mut window, &format!("Open now: {shown}."));
+    click(&mut window, Role::Switch, "Game boost");
+    PLAYING.store(true, SeqCst);
+    wait_for(&mut window, "Playing Hill Racer. 1 app is held back, and the processor stays at full speed.");
+    assert!(dummy.look().slowed && *POWER.lock().unwrap() == 2);
+    assert!(shows(&window, "Playing now"));
+    PLAYING.store(false, SeqCst);
+    wait_for(&mut window, "Hill Racer has ended, and everything is as it was before.");
+    assert!(!dummy.look().slowed && *POWER.lock().unwrap() == 1);
+
+    // Play works without the switch.
+    click(&mut window, Role::Switch, "Game boost");
+    wait(&mut window, "the switch", |w| !is_on(w, "Game boost"));
+    press(&mut window, "Play Hill Racer");
+    assert_eq!(OPENED.lock().unwrap().as_slice(), [program.to_string_lossy()]);
+    assert!(shows(&window, "Starting Hill Racer."));
+    PLAYING.store(true, SeqCst);
+    wait_for(&mut window, "Playing Hill Racer. 1 app is held back");
+    drop(window); // closing the window ends the boost, which `on_exit` does in the real program
+    boost.close();
+    assert!(!dummy.look().slowed && *POWER.lock().unwrap() == 1);
+
+    let mut window = open(harmless(&sandbox, &key));
+    window.state_mut().go(Page::Gaming);
+    wait_for(&mut window, "Added by you");
+    press(&mut window, "Remove Hill Racer");
+    wait_for(&mut window, "No games found.");
+    assert!(program.is_file(), "only the entry goes, not the game");
+}
+
+/// The window library draws a warning when two controls can't be told apart, which ends a check.
+#[test]
+fn programs_with_the_same_name_are_told_apart() {
+    static STARTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let (sandbox, key) = (Sandbox::new("twins"), TestKey::new("twins"));
+    let twin = |process: &str, memory| RunningApp {
+        process: process.into(), name: "Twin".into(), memory, can_close: true, windows: vec![Window::default()], ..Default::default()
+    };
+    let apps = vec![twin("one", 300 << 20), twin("two", 200 << 20)];
+    let services = Services {
+        read: Arc::new(move || Reading { vitals: Vitals::read(), cpu: 0.0, apps: apps.clone() }),
+        play: |file, _| { STARTED.lock().unwrap().push(file.into()); Ok(()) },
+        ..harmless(&sandbox, &key)
+    };
+    let boost = services.boost.clone();
+    let programs = ["First", "Second"].map(|folder| sandbox.file(&format!(r"{folder}\Twin.exe"), 10, 0));
+    programs.iter().for_each(|p| services.shops.add(p).unwrap());
+    let click_second = |window: &mut Harness<App>, role, name: &str| {
+        window.get_all_by_role_and_label(role, name).nth(1).unwrap().click_accesskit();
+        window.step();
+        window.step();
+    };
+    let mut window = open(services);
+    window.state_mut().go(Page::Running);
+    wait_for(&mut window, "Close Twin");
+    assert_eq!(window.query_all_by_role_and_label(Role::Button, "Close Twin").count(), 2);
+    window.state_mut().go(Page::Gaming);
+    wait_for(&mut window, "Added by you");
+    press(&mut window, "Choose apps");
+    click_second(&mut window, Role::CheckBox, "Twin");
+    assert!(boost.choices().holds("two") && !boost.choices().holds("one"), "the second box belongs to the second program");
+    click_second(&mut window, Role::Button, "Play Twin");
+    assert_eq!(STARTED.lock().unwrap().as_slice(), [programs[1].to_string_lossy()], "and the second button to the second game");
+}
+
+#[test]
+fn the_gaming_page_says_what_holds_games_back() {
+    static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+    static ON: Mutex<Vec<Tweak>> = Mutex::new(Vec::new());
+    static RESTARTS: Mutex<u32> = Mutex::new(0);
+    let (sandbox, key) = (Sandbox::new("checks"), TestKey::new("checks"));
+    ON.lock().unwrap().extend([Tweak::Animations, Tweak::GameCapture, Tweak::StickyKeys, Tweak::MouseAcceleration]);
+    let mut services = harmless(&sandbox, &key);
+    services.switches.read = |t| ON.lock().unwrap().contains(&t);
+    services.switches.write = |t, on| {
+        let mut all = ON.lock().unwrap();
+        all.retain(|x| *x != t);
+        all.extend(on.then_some(t));
+        Ok(())
+    };
+    services.graphics = || {
+        let changed = !JOBS.lock().unwrap().is_empty();
+        let card = |name, device, version, date| Card::from_notes(name, device, version, date).unwrap();
+        Graphics {
+            cards: vec![card("Fast Card", r"pci\ven_10de", "32.0.15.6094", "1-5-2024"), card("Small Card", r"pci\ven_8086", "31.0.101", "")],
+            scheduling: Some(Scheduling { now: false, after_restart: changed }),
+            memory_integrity: true,
+            on_battery: true,
+        }
+    };
+    services.care = |job| { JOBS.lock().unwrap().push(job); Ok(true) };
+    services.lag = || Some(Lag { kind: Kind::Ethernet, router: vec![Some(1); 30], internet: vec![Some(12); 30] });
+    services.restart_driver = || { *RESTARTS.lock().unwrap() += 1; Ok(()) };
+    services.check = || Checkup {
+        hardware: Hardware { screens: vec![Screen { now: 60, best: 144 }], memory: Some(MemorySpeed { now: 2133, rated: 3200 }) },
+        ..Default::default()
+    };
+    let mut window = open(services);
+    window.state_mut().go(Page::Gaming);
+    for text in [
+        "Driver 560.94 from", "newer ones often make new games run better", "Driver 31.0.101.", "more than one graphics card", "Memory integrity is on",
+        "runs on its battery", "Runs at 60 Hz but can do 144 Hz", "Runs at 2,133 MT/s",
+    ] {
+        wait_for(&mut window, text);
+    }
+
+    // One button changes only what is better for everyone.
+    press(&mut window, "Use fastest settings");
+    assert!(shows(&window, "Game capture (Xbox Game Bar): off") && !shows(&window, "Mouse acceleration: off") && !shows(&window, "Window animations: off"));
+    press(&mut window, "Change them");
+    wait_for(&mut window, "Everything that is better for everyone is set.");
+    assert!(!is_on(&window, "Sticky Keys shortcut") && is_on(&window, "Mouse acceleration"));
+    assert!(ON.lock().unwrap().contains(&Tweak::Animations), "the other page's switches stay as they are");
+    press(&mut window, "Put them back");
+    wait(&mut window, "the old settings", |w| is_on(w, "Sticky Keys shortcut") && !shows(w, "Put them back"));
+    click(&mut window, Role::Switch, "Mouse acceleration");
+    wait(&mut window, "the mouse", |_| !ON.lock().unwrap().contains(&Tweak::MouseAcceleration));
+
+    click(&mut window, Role::Switch, "Graphics card scheduling");
+    wait_for(&mut window, "Restart the PC to finish the change.");
+    assert!(is_on(&window, "Graphics card scheduling") && JOBS.lock().unwrap().as_slice() == [Job::SchedulingOn]);
+    press(&mut window, "Check for lag");
+    wait_for(&mut window, "Good for games");
+    press(&mut window, "Restart driver");
+    assert!(shows(&window, "Restart the graphics driver?") && *RESTARTS.lock().unwrap() == 0);
+    press(&mut window, "Cancel");
+    assert_eq!(*RESTARTS.lock().unwrap(), 0, "Cancel restarts nothing");
+    press(&mut window, "Restart driver");
+    press(&mut window, "Restart it");
+    assert_eq!(*RESTARTS.lock().unwrap(), 1);
+}
+
 #[test]
 fn the_fastest_settings_come_with_a_way_back() {
     static ON: Mutex<Vec<Tweak>> = Mutex::new(Vec::new());
@@ -410,7 +616,7 @@ fn the_fastest_settings_come_with_a_way_back() {
     press(&mut window, "Use fastest settings");
     press(&mut window, "Change them");
     wait_for(&mut window, "Every switch below is already in its fastest position.");
-    assert!(!is_on(&window, "Window animations") && is_on(&window, "Game Mode"));
+    assert!(!is_on(&window, "Window animations") && ON.lock().unwrap().contains(&Tweak::GameMode), "the switches for games are on a page of their own");
     press(&mut window, "Put them back");
     wait(&mut window, "the old settings", |w| is_on(w, "Window animations") && !shows(w, "Put them back"));
     let now = ON.lock().unwrap().clone();

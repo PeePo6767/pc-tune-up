@@ -24,8 +24,9 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 | **Uninstall apps** | Runs an app's own uninstaller, then finds what it left behind: folders, settings, shortcuts, registry entries, services, scheduled tasks and firewall rules. You choose what goes |
 | **Startup apps** | Switches apps on or off at startup, including those from the Microsoft Store, using the same setting as Task Manager |
 | **Running apps** | Memory and processor use per app. Slow one down so everything else goes first, or ask it to close |
+| **Gaming** | Finds your games and gives them more of the PC while you play: holds back the apps you choose and keeps the processor at full speed, then puts everything back. Also switches Windows and NVIDIA settings for games, finds out where lag comes from, and points out an old graphics driver or a screen below its full speed |
 | **Network** | Live speed and ping, a list of proxies you can test and switch, DNS servers with a speed test |
-| **Speed settings** | Power plan, animations, menu delay, transparency, suggested apps, Game Mode, windowed games and game capture, one by one or all at once. Also tells you when your screen or memory runs below its full speed |
+| **Speed settings** | Power plan, animations, menu delay, transparency and suggested apps, one by one or all at once. Also tells you when your screen or memory runs below its full speed |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/cleanup-dark.png">
@@ -35,6 +36,11 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/running-dark.png">
   <img alt="The Running apps page, with memory and processor use, and buttons to slow down or close each app" src="docs/running-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/gaming-dark.png">
+  <img alt="The Gaming page, with the game boost, the apps to hold back, and a list of games to play" src="docs/gaming-light.png">
 </picture>
 
 <picture>
@@ -51,21 +57,24 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 - It never follows links to other folders, and refuses to empty Windows, Documents, Desktop, Downloads and similar folders, even if a setting points there.
 - The cache of a browser or app is left alone while it is open. Sign-ins, messages and settings are kept in other folders, which are never touched.
 - "Use fastest settings" notes your own settings first, so you can put them back later.
+- The game boost is off until you switch it on. It never touches the game itself, and does not offer to hold back the big launchers, anti-cheat programs or parts of Windows. Held-back apps stay open. How each one ran before is noted in a file, so it can still be put back if the app is ended in the middle of a game.
+- The NVIDIA settings go through NVIDIA's own interface. Switching one off returns it to NVIDIA's default.
 - Drive care uses the tools that come with Windows (`defrag`, `DISM` and `powercfg`), and asks before it removes anything.
 - Proxies and DNS servers are tested before they are switched on, because a dead one stops websites from loading.
 - It runs without administrator rights and asks only when a change needs them.
 
-It has no general registry cleaner and no "RAM booster". Those don't make a PC faster. Registry entries are only removed together with the app they belonged to.
+It has no general registry cleaner, no "RAM booster" and no secret network tweaks. Those don't make a PC or a game faster. It also doesn't turn off security features for a few more frames per second. Registry entries are only removed together with the app they belonged to.
 
 ## What it sends
 
-There is no telemetry and no account. The app uses the network only on the Network page:
+There is no telemetry and no account. The app uses the network only on two pages:
 
-- a ping to `1.1.1.1` and to your router every two seconds while the page is open
+- on the Network page, a ping to `1.1.1.1` and to your router every two seconds while it is open
+- on the Gaming page, 30 pings to each of them when you check for lag
 - lookups of `www.microsoft.com` when you test or change DNS servers
 - a small page from `microsoft.com` or `msftconnecttest.com`, loaded through a proxy when you test it or turn it on
 
-Your proxy list and the settings to put back are text files in `%APPDATA%\PC Tune-Up`. Proxy passwords are never stored. SOCKS proxies are not supported.
+Your proxy list, the games you added, your choices for the boost and the settings to put back are text files in `%APPDATA%\PC Tune-Up`. Proxy passwords are never stored. SOCKS proxies are not supported.
 
 ## Build it yourself
 
@@ -78,7 +87,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Test    # runs the checks
 
 The first build takes a few minutes because it also compiles the libraries. If the linker says it can't open a file, move the project to a folder with a shorter path.
 
-The checks work on dummy files and made-up registry keys and a made-up network connection. They need internet access, and a few read your real settings and write the same value back.
+The checks work on dummy files and made-up registry keys and a made-up network connection. The one for NVIDIA settings uses a driver profile of its own. They need internet access, and a few read your real settings and write the same value back.
 
 | File | |
 |---|---|
@@ -89,6 +98,9 @@ The checks work on dummy files and made-up registry keys and a made-up network c
 | `src/system.rs` | Memory, processor, disk and running apps |
 | `src/care.rs` | Drive optimization, replaced updates and hibernation |
 | `src/hardware.rs` | Screen and memory speed |
+| `src/games.rs` | Finds the games of Steam, Epic, GOG, Ubisoft, Riot and Xbox, plus Roblox, Minecraft and your own |
+| `src/boost.rs`, `src/power.rs` | What happens while a game runs, and putting it back |
+| `src/graphics.rs`, `src/nvidia.rs` | Graphics cards, their drivers and settings |
 | `src/files.rs` | Large files |
 | `src/network.rs`, `src/proxy.rs` | Connection, DNS and proxies |
 | `src/settings.rs` | Power plans, Windows settings, and putting them back |
@@ -96,6 +108,8 @@ The checks work on dummy files and made-up registry keys and a made-up network c
 | `src/ui/` | The window, with one file per page |
 
 The window is drawn with [egui](https://github.com/emilk/egui) through DirectX 12, and uses the fonts that come with Windows.
+
+Some ideas for the Gaming page come from [Sparkle](https://github.com/thedogecraft/sparkle). None of its code is used here.
 
 Version 1 was written in C#. Its code is still available under the [v1.0.0 tag](../../tree/v1.0.0).
 
