@@ -55,6 +55,7 @@ fn harmless(sandbox: &Sandbox, key: &TestKey) -> Services {
         play: |_, _| Err("Not in a test.".into()),
         pick_program: |_| None,
         restart_driver: || Err("Not in a test.".into()),
+        look: sandbox.path("look.txt"),
         ..Services::real()
     }
 }
@@ -121,6 +122,7 @@ fn every_page_opens_from_the_menu() {
         ("Gaming", "No games found."),
         ("Network", "DNS server"),
         ("Speed settings", "Power plan"),
+        ("Themes", "Every theme has its own animal"),
         ("Large files", "The 100 biggest files over 250 MB."),
         ("Overview", "Processor in use"),
     ] {
@@ -131,6 +133,51 @@ fn every_page_opens_from_the_menu() {
             wait_for(&mut window, "Stopped.");
         }
     }
+}
+
+#[test]
+fn a_theme_is_worn_at_once_and_remembered() {
+    let (sandbox, key) = (Sandbox::new("themes"), TestKey::new("themes"));
+    let chosen = |window: &Harness<App>, name: &str| {
+        window.get_by_role_and_label(Role::RadioButton, name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let page = |window: &Harness<App>| window.ctx.global_style().visuals.panel_fill;
+    let mut window = open(harmless(&sandbox, &key));
+    window.state_mut().go(Page::Themes);
+    wait_for(&mut window, "Every theme has its own animal");
+    assert!(chosen(&window, "Dust") && !sandbox.path("look.txt").exists());
+
+    let mut seen = vec![page(&window)];
+    for name in ["Ember", "Deep sea", "Frost", "Blossom", "Night"] {
+        click(&mut window, Role::RadioButton, name);
+        assert!(chosen(&window, name) && !chosen(&window, "Dust"));
+        assert!(!seen.contains(&page(&window)), "{name} has colors of its own");
+        seen.push(page(&window));
+        assert_eq!(window.ctx.global_style().visuals.dark_mode, !["Frost", "Blossom"].contains(&name));
+        assert_eq!(std::fs::read_to_string(sandbox.path("look.txt")).unwrap(), name);
+    }
+    drop(window);
+
+    let mut window = open(harmless(&sandbox, &key));
+    assert_eq!(page(&window), seen[5], "Night is still on");
+    window.state_mut().go(Page::Themes);
+    wait_for(&mut window, "Every theme has its own animal");
+    assert!(chosen(&window, "Night"));
+    click(&mut window, Role::RadioButton, "Dust");
+    assert_eq!(page(&window), seen[0]);
+}
+
+#[test]
+fn a_theme_that_cant_be_saved_is_worn_anyway() {
+    let (sandbox, key) = (Sandbox::new("no-themes"), TestKey::new("no-themes"));
+    let in_the_way = sandbox.file("file", 1, 0);
+    let mut window = open(Services { look: in_the_way.join("look.txt"), ..harmless(&sandbox, &key) });
+    let before = window.ctx.global_style().visuals.panel_fill;
+    window.state_mut().go(Page::Themes);
+    wait_for(&mut window, "Every theme has its own animal");
+    click(&mut window, Role::RadioButton, "Night");
+    wait_for(&mut window, "The theme could not be saved for the next time.");
+    assert_ne!(window.ctx.global_style().visuals.panel_fill, before);
 }
 
 #[test]

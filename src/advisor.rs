@@ -24,6 +24,7 @@ pub enum Page {
     Gaming,
     Network,
     Settings,
+    Themes,
 }
 
 /// One line under "Also worth a look".

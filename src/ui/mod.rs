@@ -1,5 +1,6 @@
 //! The window: the menu on the left, one page on the right, and questions on top.
 
+mod animals;
 mod care;
 mod chart;
 mod cleanup;
@@ -14,6 +15,7 @@ mod scene;
 mod settings;
 mod startup;
 mod theme;
+mod themes;
 mod tide;
 mod uninstall;
 mod widgets;
@@ -33,6 +35,7 @@ use crate::system::{RunningApp, Vitals};
 use crate::win::{self, Started};
 use chart::History;
 use icons::Icons;
+use theme::Look;
 use scene::Scene;
 use tide::Tide;
 use widgets as w;
@@ -47,7 +50,7 @@ const MISSING_SYMBOL: &str = "\u{E7BA}";
 const FILE_SYMBOL: &str = "\u{E8A5}";
 
 /// Page, symbol, name, and the distance to the next one.
-const MENU: [(Page, &str, &str, f32); 10] = [
+const MENU: [(Page, &str, &str, f32); 11] = [
     (Page::Overview, "\u{EC4A}", "Overview", 14.0),
     (Page::Cleanup, "\u{E74D}", "Cleanup", 2.0),
     (Page::Large, "\u{E8B7}", "Large files", 2.0),
@@ -57,7 +60,8 @@ const MENU: [(Page, &str, &str, f32); 10] = [
     (Page::Running, "\u{E71D}", "Running apps", 14.0),
     (Page::Gaming, "\u{E7FC}", "Gaming", 2.0),
     (Page::Network, "\u{E774}", "Network", 2.0),
-    (Page::Settings, "\u{E713}", "Speed settings", 0.0),
+    (Page::Settings, "\u{E713}", "Speed settings", 14.0),
+    (Page::Themes, "\u{E790}", "Themes", 0.0),
 ];
 
 /// What to do in the window once work in the background is finished.
@@ -89,7 +93,10 @@ pub struct App {
     sampling: bool,
     next_sample: Instant,
     checkup: Option<Checkup>,
-    /// The dots and the bunny on the Overview.
+    look: Look,
+    /// Whether the theme that has both is dark.
+    dark: bool,
+    /// The dots and the animal on the Overview.
     scene: Scene,
     tide: Option<Tide>,
 
@@ -116,9 +123,10 @@ struct Dialog {
 }
 
 impl App {
-    /// `dark`: None follows the Windows app theme. Returns None when Windows has no usable fonts.
+    /// `dark`: None follows the Windows app theme. Only one theme has both. Returns None when Windows has no usable fonts.
     pub fn new(ctx: &Context, dark: Option<bool>, pc: Services) -> Option<Self> {
-        if !theme::apply(ctx, dark.unwrap_or_else(crate::settings::windows_is_dark)) {
+        let (look, dark) = (Look::read(&pc.look), dark.unwrap_or_else(crate::settings::windows_is_dark));
+        if !theme::apply(ctx, look.theme(dark)) {
             return None;
         }
         let (finish, finished) = channel();
@@ -146,6 +154,8 @@ impl App {
             sampling: false,
             next_sample: Instant::now(),
             checkup: None,
+            look,
+            dark,
             scene: Default::default(),
             tide: None,
             large: Default::default(),
@@ -168,8 +178,16 @@ impl App {
     pub fn adopt_window(&mut self, window: isize) {
         self.window = window;
         win::set_window_icon(window);
-        let dark = self.ctx.theme() == egui::Theme::Dark;
-        let frame = theme::palette(dark).frame;
+        self.color_title_bar();
+    }
+
+    fn color_title_bar(&self) {
+        let window = self.window;
+        if window == 0 {
+            return;
+        }
+        let t = theme::current(&self.ctx);
+        let (dark, frame) = (t.dark, t.frame);
         let color = u32::from_le_bytes([frame.r(), frame.g(), frame.b(), 0]);
         let set = |attribute: DWMWINDOWATTRIBUTE, value: u32| {
             // SAFETY: the window belongs to this app, and both attributes are four bytes long.
@@ -278,7 +296,7 @@ impl App {
             Page::Cleanup => self.scan(),
             Page::Large => self.open_large(),
             Page::Care => self.load_checkup(),
-            Page::Overview => {}
+            Page::Overview | Page::Themes => {}
         }
     }
 
@@ -313,11 +331,12 @@ impl App {
                 Page::Gaming => self.show_gaming(ui),
                 Page::Network => self.show_network(ui),
                 Page::Settings => self.show_settings(ui),
+                Page::Themes => self.show_themes(ui),
             }
         });
         if playing && self.page == Page::Overview {
             if self.dialogs.is_empty() {
-                self.scene.show_bunny(ui, right);
+                self.scene.show_pet(ui, right);
             }
             self.scene.ask_for_next_frame(ui);
         }
@@ -400,7 +419,7 @@ impl App {
     fn show_dialog(&mut self) {
         let Some(dialog) = self.dialogs.front_mut() else { return };
         let ctx = self.ctx.clone();
-        let t = theme::palette(ctx.theme() == egui::Theme::Dark);
+        let t = theme::current(&ctx);
         let frame = Frame::NONE.fill(t.surface).stroke(Stroke::new(1.0, t.chosen_edge)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(22));
         let mut answer = None;
         let shown = Modal::new(Id::unique("question")).frame(frame).backdrop_color(Color32::from_rgba_unmultiplied(2, 6, 5, 170)).show(&ctx, |ui| {

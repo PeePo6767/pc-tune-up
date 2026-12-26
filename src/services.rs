@@ -64,6 +64,8 @@ pub struct Services {
     /// Lets the user choose a program. Takes the window to stay in front of.
     pub pick_program: fn(isize) -> Option<PathBuf>,
     pub restart_driver: fn() -> Result<(), String>,
+    /// Where the chosen theme is kept.
+    pub look: PathBuf,
 }
 
 impl Services {
@@ -90,6 +92,7 @@ impl Services {
             play: win::open_at_home,
             pick_program: win::pick_program,
             restart_driver: graphics::restart_driver,
+            look: win::own_folder().join("look.txt"),
         }
     }
 }

@@ -29,7 +29,7 @@ fn main() {
         return;
     }
 
-    // Follows the Windows theme unless started with --light or --dark.
+    // Follows Windows unless started with --light or --dark. A theme that the user chose goes first.
     let has = |name: &str| arguments.iter().any(|a| a == name);
     let dark = if has("--dark") { Some(true) } else if has("--light") { Some(false) } else { None };
     if let Err(why) = open_window(dark) {

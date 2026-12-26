@@ -68,7 +68,21 @@ fn draw() {
     let tower = sandbox.file(r"Games\Tower Builder.exe", 10, 0);
     Shops::at(&key.0, &sandbox.path("")).add(&tower).unwrap();
     Boost::open(&sandbox.path("Notes"), no_power()).turn(true).unwrap();
-    for dark in [true, false] {
+    let pages = [
+        (Page::Overview, "overview"), (Page::Cleanup, "cleanup"), (Page::Running, "running"), (Page::Gaming, "gaming"),
+        (Page::Uninstall, "uninstall"), (Page::Themes, "themes"), (Page::Settings, "settings"),
+    ];
+    // To look at every page in every theme, without touching the README pictures.
+    let everything = std::env::var_os("EVERY_PICTURE_TO").map(PathBuf::from);
+    for (look, dark, kind, wanted) in [
+        ("Dust", true, "dark", 0..5), ("Dust", false, "light", 0..5), ("Night", true, "night", 5..6),
+        ("Ember", true, "ember", 0..0), ("Deep sea", true, "sea", 0..0), ("Frost", false, "frost", 0..0), ("Blossom", false, "blossom", 0..0),
+    ] {
+        let wanted = if everything.is_some() { &pages[..] } else { &pages[wanted] };
+        if wanted.is_empty() {
+            continue;
+        }
+        std::fs::write(sandbox.path("look.txt"), look).unwrap();
         let mut window = Harness::builder()
             .with_size([1100.0, 800.0])
             .with_pixels_per_point(1.5)
@@ -78,7 +92,7 @@ fn draw() {
         for step in 0..60 {
             window.state_mut().show_reading(reading(step));
         }
-        for (page, name) in [(Page::Overview, "overview"), (Page::Cleanup, "cleanup"), (Page::Running, "running"), (Page::Gaming, "gaming"), (Page::Uninstall, "uninstall")] {
+        for &(page, name) in wanted {
             window.state_mut().go(page);
             let start = Instant::now();
             while start.elapsed() < Duration::from_millis(600) || window.state().is_settling() {
@@ -86,7 +100,7 @@ fn draw() {
                 std::thread::sleep(Duration::from_millis(10));
                 assert!(start.elapsed() < Duration::from_secs(20), "{name} never settled");
             }
-            let file = docs.join(format!("{name}-{}.png", if dark { "dark" } else { "light" }));
+            let file = everything.as_ref().unwrap_or(&docs).join(format!("{name}-{kind}.png"));
             window.render().unwrap().save(&file).unwrap();
             println!("Drew {}", file.display());
         }
@@ -136,6 +150,7 @@ fn demo(sandbox: &Sandbox, key: &TestKey) -> Services {
         places: Places::at(&key.0, &sandbox.path("")),
         shops: Shops::at(&key.0, &sandbox.path("")),
         boost: Boost::open(&sandbox.path("Notes"), no_power()),
+        look: sandbox.path("look.txt"),
         graphics: || Graphics {
             cards: Card::from_notes("Graphics card", r"pci\ven_10de", "32.0.16.1714", "12-9-2026").into_iter().collect(),
             scheduling: Some(Scheduling { now: true, after_restart: true }),

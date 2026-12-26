@@ -1,5 +1,6 @@
 //! Round dots, thousands at a time. They are one mesh with one small picture of a dot, which is far cheaper than separate circles.
 
+use egui::emath::Rot2;
 use egui::{Color32, ColorImage, Id, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
 
 /// The picture is this many pixels wide. The dot in it has a margin, so its edge stays soft.
@@ -27,6 +28,17 @@ impl Dots {
         const WHOLE: Rect = Rect { min: Pos2::ZERO, max: pos2(1.0, 1.0) };
         let width = radius * 2.0 * PICTURE as f32 / (PICTURE as f32 - 2.0 * MARGIN);
         self.0.add_rect_with_uv(Rect::from_center_size(at, Vec2::splat(width)), WHOLE, color);
+    }
+
+    /// A dot that is squeezed and turned. `turn` is in radians.
+    pub fn add_petal(&mut self, at: Pos2, radius: f32, squeezed: f32, turn: f32, color: Color32) {
+        let from = self.0.vertices.len();
+        self.add(at, radius, color);
+        let turn = Rot2::from_angle(turn);
+        for corner in &mut self.0.vertices[from..] {
+            let away = corner.pos - at;
+            corner.pos = at + turn * vec2(away.x, away.y * squeezed);
+        }
     }
 
     pub fn show(self, painter: &Painter) {

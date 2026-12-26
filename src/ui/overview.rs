@@ -57,7 +57,7 @@ impl App {
         self.cleanup.found().filter(|_| offers_cleanup).map_or(0, |(junk, shaders)| junk + shaders)
     }
 
-    /// The drive as half a ring, from empty at the left to full at the right. The lime stretch is what can be cleared.
+    /// The drive as half a ring, from empty at the left to full at the right. The stretch in the accent color can be cleared.
     fn show_drive(&mut self, ui: &mut Ui, center: Pos2, radius: f32, offers_cleanup: bool) {
         let t = theme(ui);
         let clearable = self.clearable(offers_cleanup);
@@ -67,9 +67,9 @@ impl App {
         };
         let used = v.disk_total.saturating_sub(v.disk_free);
         let share = |bytes: u64| (bytes as f64 / v.disk_total as f64) as f32;
-        // On a very large drive, the lime part still has to be seen.
-        let lime = if clearable > 0 { share(clearable).max(0.015) } else { 0.0 };
-        let fill = Fill { used: share(used).max(lime), clearable: lime };
+        // On a very large drive, that stretch still has to be seen.
+        let stretch = if clearable > 0 { share(clearable).max(0.015) } else { 0.0 };
+        let fill = Fill { used: share(used).max(stretch), clearable: stretch };
         let ready = self.cleanup.found().is_some();
         self.scene.show_ring(ui, center, radius, ready.then_some(fill));
 

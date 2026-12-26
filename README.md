@@ -17,7 +17,7 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 
 | Page | |
 |---|---|
-| **Overview** | Your drive as a ring of dots, how much space you can get back, memory and processor use, and what else is worth a look. The dust bunny can be picked up and thrown |
+| **Overview** | Your drive as a ring of dots, how much space you can get back, memory and processor use, and what else is worth a look. The animal on top can be picked up and thrown |
 | **Cleanup** | Temporary files, crash dumps, shader caches, developer caches, the Recycle Bin, and the caches of browsers and apps such as Discord, Steam, Spotify, Teams and VS Code |
 | **Large files** | The 100 biggest files on your drives. It only lists them and never deletes |
 | **Drive care** | Optimizes the drive, removes replaced Windows updates, and turns off hibernation to get its space back |
@@ -27,6 +27,7 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
 | **Gaming** | Finds your games and gives them more of the PC while you play: holds back the apps you choose and keeps the processor at full speed, then puts everything back. Also switches Windows and NVIDIA settings for games, finds out where lag comes from, and points out an old graphics driver or a screen below its full speed |
 | **Network** | Live speed and ping, a list of proxies you can test and switch, DNS servers with a speed test |
 | **Speed settings** | Power plan, animations, menu delay, transparency and suggested apps, one by one or all at once. Also tells you when your screen or memory runs below its full speed |
+| **Themes** | Six looks for the app, each with its own animal: a bunny, a bat, a fox, an octopus, a penguin and a cat |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/cleanup-dark.png">
@@ -47,6 +48,8 @@ It needs 64-bit Windows 10 or 11 and has been tested on Windows 11. The file isn
   <source media="(prefers-color-scheme: dark)" srcset="docs/uninstall-dark.png">
   <img alt="The Uninstall apps page, with the maker, version, date and size of each app" src="docs/uninstall-light.png">
 </picture>
+
+<img alt="The Themes page in the dark purple theme, with a card for each of the six themes and its animal" src="docs/themes-night.png">
 
 ## How it stays safe
 
@@ -74,7 +77,7 @@ There is no telemetry and no account. The app uses the network only on two pages
 - lookups of `www.microsoft.com` when you test or change DNS servers
 - a small page from `microsoft.com` or `msftconnecttest.com`, loaded through a proxy when you test it or turn it on
 
-Your proxy list, the games you added, your choices for the boost and the settings to put back are text files in `%APPDATA%\PC Tune-Up`. Proxy passwords are never stored. SOCKS proxies are not supported.
+Your theme, your proxy list, the games you added, your choices for the boost and the settings to put back are text files in `%APPDATA%\PC Tune-Up`. Proxy passwords are never stored. SOCKS proxies are not supported.
 
 ## Build it yourself
 

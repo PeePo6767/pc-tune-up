@@ -1,5 +1,5 @@
-//! The picture on the Overview: the drive as half a ring made of dots, specks in the air, and a dust bunny on top.
-//! Dots get out of the pointer's way and come back. The bunny can be picked up and thrown.
+//! The picture on the Overview: the drive as half a ring made of dots, specks in the air, and an animal on top.
+//! Dots get out of the pointer's way and come back. The animal can be picked up and thrown.
 //! Once the pointer has been still for a while everything rests, and the picture costs nothing.
 
 use std::f32::consts::PI;
@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, CursorIcon, Mesh, Pos2, Rect, Sense, Shape, Ui, Vec2, lerp, vec2};
 
+use super::animals::Animal;
 use super::dots::Dots;
 use super::theme::{Theme, theme};
 
@@ -52,6 +53,23 @@ struct Speck {
     drift: f32,
 }
 
+impl Speck {
+    fn add_to(&self, dots: &mut Dots, window: Rect, t: &Theme, clock: f32) {
+        let own = self.drift * 40.0; // so they don't all swing and flicker together
+        let sway = t.air.sway * (clock * (0.4 + 0.8 * self.depth) + own).sin();
+        let light = 1.0 - t.air.twinkle * (0.5 + 0.5 * (clock * 1.7 + own).sin());
+        let at = window.min + (self.at + vec2(sway, 0.0)) * window.size();
+        let (size, color) = ((0.6 + 0.9 * self.depth) * t.air.size, t.air.color.gamma_multiply((0.14 + 0.5 * self.depth) * light));
+        if t.air.petals {
+            // They tumble, so they look narrow now and then.
+            let tumble = clock * (0.5 + self.depth) + own;
+            dots.add_petal(at, size, 0.35 + 0.25 * tumble.sin(), own + 0.6 * (tumble * 0.7).sin(), color);
+        } else {
+            dots.add(at, size, color);
+        }
+    }
+}
+
 struct Crumb {
     at: Vec2,
     speed: Vec2,
@@ -63,7 +81,7 @@ pub struct Scene {
     dots: Vec<Dot>,
     specks: Vec<Speck>,
     crumbs: Vec<Crumb>,
-    bunny: Bunny,
+    pet: Pet,
     dice: Dice,
     fill: Fill,
     known: bool,
@@ -90,7 +108,7 @@ impl Default for Scene {
             dots: Vec::new(),
             specks,
             crumbs: Vec::new(),
-            bunny: Bunny::new(),
+            pet: Pet::new(),
             dice,
             fill: Fill::default(),
             known: false,
@@ -130,7 +148,7 @@ impl Scene {
         if !self.animate {
             return;
         }
-        let lively = self.moving || !self.crumbs.is_empty() || self.bunny.is_busy();
+        let lively = self.moving || !self.crumbs.is_empty() || self.pet.is_busy();
         if lively {
             ui.ctx().request_repaint_after(Duration::from_millis(14));
         } else if self.pace > 0.0 {
@@ -144,10 +162,9 @@ impl Scene {
         let step = self.seconds * self.pace;
         let mut dots = Dots::new(ui, self.specks.len());
         for speck in &mut self.specks {
-            speck.at += vec2(speck.drift * 0.004, 0.004 + 0.012 * speck.depth) * step;
+            speck.at += vec2(speck.drift * 0.004, (0.004 + 0.012 * speck.depth) * t.air.fall) * step;
             speck.at = vec2(speck.at.x.rem_euclid(1.0), speck.at.y.rem_euclid(1.0));
-            let at = window.min + speck.at * window.size();
-            dots.add(at, 0.6 + 0.9 * speck.depth, t.ink.gamma_multiply(0.14 + 0.5 * speck.depth));
+            speck.add_to(&mut dots, window, t, self.clock);
         }
         dots.show(ui.painter());
     }
@@ -314,7 +331,7 @@ impl Scene {
         }
     }
 
-    /// Dots jump aside where the bunny comes down.
+    /// Dots jump aside where the animal comes down.
     fn dent(&mut self, at: Vec2, force: f32) {
         for dot in &mut self.dots {
             let from = dot.home + dot.off - at;
@@ -332,58 +349,66 @@ impl Scene {
         }
     }
 
-    /// The bunny and its crumbs, on top of the page. `room` is where it can fly.
-    pub fn show_bunny(&mut self, ui: &mut Ui, room: Rect) {
+    /// The animal and its crumbs, on top of the page. `room` is where it can fly.
+    pub fn show_pet(&mut self, ui: &mut Ui, room: Rect) {
         let Some(center) = self.center else { return };
         let t = theme(ui);
-        self.play(ui, center, room);
+        self.play(ui, center, room, t.animal);
         let mut mesh = Mesh::default();
+        let mut dots = Dots::new(ui, if t.animal.round_crumbs { self.crumbs.len() } else { 0 });
         for crumb in &self.crumbs {
+            let color = t.crumb.gamma_multiply((crumb.left * 3.0).min(1.0));
+            if t.animal.round_crumbs {
+                dots.add(center + crumb.at, 1.2 + 1.6 * crumb.left, color);
+                continue;
+            }
             let along = crumb.speed.normalized() * 3.0;
             let side = along.rot90() * 0.45;
             let at = center + crumb.at;
-            quad(&mut mesh, [at - along - side, at + along - side, at + along + side, at - along + side], t.lime.gamma_multiply((crumb.left * 3.0).min(1.0)));
+            quad(&mut mesh, [at - along - side, at + along - side, at + along + side, at - along + side], color);
         }
-        if !self.bunny.is_away() {
-            self.bunny.paint(&mut mesh, center, t, self.clock, self.pace < 0.05 && self.animate);
+        if !self.pet.is_away() {
+            self.pet.paint(&mut mesh, center, t, self.clock, self.pace < 0.05 && self.animate);
         }
-        ui.painter().with_clip_rect(ui.max_rect()).add(Shape::mesh(mesh));
+        let painter = ui.painter().with_clip_rect(ui.max_rect());
+        dots.show(&painter);
+        painter.add(Shape::mesh(mesh));
     }
 
-    fn play(&mut self, ui: &mut Ui, center: Pos2, room: Rect) {
+    fn play(&mut self, ui: &mut Ui, center: Pos2, room: Rect, animal: &Animal) {
         let seconds = self.seconds;
-        let body = Rect::from_center_size(center + self.bunny.at + vec2(0.0, -16.0), vec2(44.0, 42.0));
-        if self.animate && !self.bunny.is_away() && ui.clip_rect().contains(body.center()) {
+        let body = Rect::from_center_size(center + self.pet.at + vec2(0.0, -16.0), vec2(44.0, 42.0));
+        if self.animate && !self.pet.is_away() && ui.clip_rect().contains(body.center()) {
             // Only for the pointer: there is nothing here that a keyboard or a screen reader would miss.
-            let held = ui.interact(body, ui.scope_id().with("bunny"), Sense::DRAG);
+            let held = ui.interact(body, ui.scope_id().with("pet"), Sense::DRAG);
             if held.dragged() || held.hovered() {
                 ui.ctx().set_cursor_icon(if held.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
             }
             if held.drag_stopped() {
                 let speed = ui.input(|i| i.pointer.velocity()).clamp(Vec2::splat(-1500.0), Vec2::splat(1500.0));
-                self.bunny.doing = Doing::Falls;
-                self.bunny.speed = speed;
-                self.bunny.spin = speed.x * 0.006;
+                self.pet.doing = Doing::Falls;
+                self.pet.speed = speed;
+                self.pet.spin = speed.x * 0.006;
             } else if held.dragged() && let Some(p) = held.interact_pointer_pos() {
-                self.bunny.doing = Doing::Held;
-                self.bunny.speed = ui.input(|i| i.pointer.velocity());
-                self.bunny.at = p - center + vec2(0.0, 14.0);
+                self.pet.doing = Doing::Held;
+                self.pet.speed = ui.input(|i| i.pointer.velocity());
+                self.pet.at = p - center + vec2(0.0, 14.0);
             }
         }
         if seconds > 0.0 {
-            let news = self.bunny.live(seconds, self.pace, self.radius, room.translate(-center.to_vec2()), &mut self.dice);
+            let news = self.pet.live(seconds, self.pace, self.radius, room.translate(-center.to_vec2()), animal, &mut self.dice);
             match news {
-                Some(News::Step) => self.dent(self.bunny.at, 90.0),
+                Some(News::Step) => self.dent(self.pet.at, 90.0),
                 Some(News::Bump(force)) => {
-                    self.dent(self.bunny.at, force * 0.9);
-                    self.crumble(self.bunny.at, (force / 45.0) as usize, force * 0.6);
+                    self.dent(self.pet.at, force * 0.9);
+                    self.crumble(self.pet.at, (force / 45.0) as usize, force * 0.6);
                 }
-                Some(News::Trail) => self.crumble(self.bunny.at, 1, 60.0),
-                Some(News::Splash) => self.crumble(self.bunny.at, 26, 620.0),
+                Some(News::Trail) => self.crumble(self.pet.at, 1, 60.0),
+                Some(News::Splash) => self.crumble(self.pet.at, 26, 620.0),
                 None => {}
             }
             for crumb in &mut self.crumbs {
-                crumb.speed.y += 1100.0 * seconds;
+                crumb.speed.y += animal.crumb_weight * seconds;
                 crumb.at += crumb.speed * seconds;
                 crumb.left -= seconds;
             }
@@ -446,42 +471,8 @@ impl Dice {
     }
 }
 
-// ---- The bunny -----------------------------------------------------------------------------
+// ---- The animal ----------------------------------------------------------------------------
 
-/// l is its color, h a highlight, d a shade, k an eye.
-const AWAKE: [&str; 17] = [
-    "....ll.....ll....",
-    "...lddl...lddl...",
-    "...lddl...lddl...",
-    "...lddl...lddl...",
-    "...lldl...ldll...",
-    "....lll...lll....",
-    "...llllllllllll..",
-    "..lhhllllllllll..",
-    ".llhllllllllllll.",
-    "..lllkllllkllll..",
-    ".llllkllllklllll.",
-    "lllllllddllllllll",
-    ".lllllllllllllll.",
-    "lllllllllllllllld",
-    ".dllllllllllllld.",
-    "..dddlllllllddd..",
-    "...ddd.....ddd...",
-];
-const ASLEEP: [&str; 12] = [
-    "..lll............",
-    ".ldddllllllll....",
-    "..lllddlllllll...",
-    ".llhhlllllllllll.",
-    ".lhllllllllllllll",
-    "llllllllllllllll.",
-    "llkkklllkkkllllll",
-    ".llllllllllllllll",
-    "llllllddllllllll.",
-    ".dlllllllllllllld",
-    "..ddllllllllllld.",
-    "...ddddddddddd...",
-];
 const PIXEL: f32 = 2.0;
 /// How far from the top of the ring it goes, in radians.
 const EDGE: f32 = 0.8;
@@ -504,7 +495,7 @@ enum News {
     Splash,
 }
 
-struct Bunny {
+struct Pet {
     doing: Doing,
     /// Where its feet are, from the middle of the ring.
     at: Vec2,
@@ -514,11 +505,13 @@ struct Bunny {
     faces_left: bool,
     /// Where it sits on the ring, in radians from the top.
     spot: f32,
+    /// In seconds, for its wings.
+    age: f32,
 }
 
-impl Bunny {
+impl Pet {
     fn new() -> Self {
-        Self { doing: Doing::Sits(1.5), at: Vec2::ZERO, speed: Vec2::ZERO, angle: 0.0, spin: 0.0, faces_left: false, spot: -0.42 }
+        Self { doing: Doing::Sits(1.5), at: Vec2::ZERO, speed: Vec2::ZERO, angle: 0.0, spin: 0.0, faces_left: false, spot: -0.42, age: 0.0 }
     }
 
     fn is_busy(&self) -> bool {
@@ -535,7 +528,8 @@ impl Bunny {
         self.doing = Doing::Sits(seconds);
     }
 
-    fn live(&mut self, seconds: f32, pace: f32, radius: f32, room: Rect, dice: &mut Dice) -> Option<News> {
+    fn live(&mut self, seconds: f32, pace: f32, radius: f32, room: Rect, animal: &Animal, dice: &mut Dice) -> Option<News> {
+        self.age += seconds;
         let on_ring = |spot: f32| vec2(spot.sin(), -spot.cos()) * (radius - 1.0);
         match &mut self.doing {
             Doing::Sits(left) => {
@@ -552,9 +546,9 @@ impl Bunny {
                 }
             }
             Doing::Hops(from, to, done) => {
-                *done = (*done + seconds / 0.34).min(1.0);
+                *done = (*done + seconds / animal.hop.1).min(1.0);
                 let (spot, share, to) = (lerp(*from..=*to, *done), *done, *to);
-                self.at = on_ring(spot) * (1.0 + 14.0 / radius * (4.0 * share * (1.0 - share)));
+                self.at = on_ring(spot) * (1.0 + animal.hop.0 / radius * (4.0 * share * (1.0 - share)));
                 self.angle = spot * 0.7;
                 if share >= 1.0 {
                     let pause = if dice.roll() < 0.55 { 0.12 } else { dice.between(1.0, 3.2) };
@@ -568,7 +562,8 @@ impl Bunny {
             }
             Doing::Falls => {
                 let before = self.at.length();
-                self.speed.y += 1500.0 * seconds;
+                self.speed.y += animal.weight * seconds;
+                self.speed *= (-animal.drag * seconds).exp();
                 self.at += self.speed * seconds;
                 self.angle += self.spin * seconds;
                 if self.at.x < room.left() + 16.0 && self.speed.x < 0.0 || self.at.x > room.right() - 16.0 && self.speed.x > 0.0 {
@@ -615,15 +610,21 @@ impl Bunny {
 
     fn paint(&self, mesh: &mut Mesh, center: Pos2, t: &Theme, clock: f32, asleep: bool) {
         let sits = matches!(self.doing, Doing::Sits(_));
-        let picture: &[&str] = if asleep && sits { &ASLEEP } else { &AWAKE };
+        let animal = t.animal;
+        let picture = match animal.flying {
+            _ if asleep && sits => animal.asleep,
+            [] => animal.awake,
+            _ if sits => animal.awake,
+            frames => frames[(self.age * animal.flaps) as usize % frames.len()],
+        };
         // In the air it stretches, and while it sits it breathes.
         let stretch = match self.doing {
-            Doing::Hops(..) | Doing::Falls => 1.1,
+            Doing::Hops(..) | Doing::Falls if animal.flying.is_empty() => 1.1,
             Doing::Held => 1.14,
             _ if asleep => 1.0,
             _ => 1.0 + 0.02 * (clock * 3.0).sin(),
         };
-        let blinks = sits && clock.rem_euclid(3.7) < 0.13;
+        let blinks = sits && !asleep && clock.rem_euclid(3.7) < 0.13;
         let (sin, cos) = self.angle.sin_cos();
         let place = |x: f32, y: f32| {
             let x = if self.faces_left { -x } else { x } * (2.0 - stretch);
@@ -632,36 +633,83 @@ impl Bunny {
             let pivot = if sits || matches!(self.doing, Doing::Hops(..)) { 0.0 } else { -16.0 };
             center + self.at + vec2(x * cos - (y - pivot) * sin, x * sin + (y - pivot) * cos + pivot)
         };
-        for (row, line) in picture.iter().enumerate() {
-            let top = (row as f32 - picture.len() as f32) * PIXEL;
-            let line = line.as_bytes();
-            let mut from = 0;
-            while from < line.len() {
-                let kind = line[from];
-                let to = from + line[from..].iter().take_while(|k| **k == kind).count();
-                let color = match kind {
-                    b'h' => mix(t.lime, Color32::WHITE, 0.6),
-                    b'd' => mix(t.lime, Color32::BLACK, 0.3),
-                    b'k' if !blinks => Color32::from_rgb(10, 18, 14),
-                    b'l' | b'k' => t.lime,
-                    _ => Color32::TRANSPARENT,
-                };
-                if color != Color32::TRANSPARENT {
-                    let middle = line.len() as f32 / 2.0;
-                    let (left, right) = ((from as f32 - middle) * PIXEL, (to as f32 - middle) * PIXEL);
-                    // A little overlap hides the joints when it is turned.
-                    let (bottom, right) = (top + PIXEL + 0.15, right + 0.15);
-                    quad(mesh, [place(left, top), place(right, top), place(right, bottom), place(left, bottom)], color);
-                }
-                from = to;
+        paint(mesh, picture, t, PIXEL, blinks, place);
+    }
+}
+
+/// Paints an animal block by block. `place` says where a point goes, measured from between its feet.
+fn paint(mesh: &mut Mesh, picture: &[&str], t: &Theme, size: f32, blinks: bool, place: impl Fn(f32, f32) -> Pos2) {
+    for (row, line) in picture.iter().enumerate() {
+        let top = (row as f32 - picture.len() as f32) * size;
+        let line = line.as_bytes();
+        let mut from = 0;
+        while from < line.len() {
+            let to = from + line[from..].iter().take_while(|k| **k == line[from]).count();
+            // A closed eye looks like what is next to it.
+            let kind = if line[from] == b'k' && blinks && from > 0 { line[from - 1] } else { line[from] };
+            let color = match kind {
+                b'l' => t.fur,
+                b'h' => mix(t.fur, Color32::WHITE, 0.6),
+                b'd' => mix(t.fur, Color32::BLACK, 0.3),
+                b'w' => t.trim,
+                b'b' => t.blush,
+                b'k' => t.eye,
+                _ => Color32::TRANSPARENT,
+            };
+            if color != Color32::TRANSPARENT {
+                let middle = line.len() as f32 / 2.0;
+                let (left, right) = ((from as f32 - middle) * size, (to as f32 - middle) * size);
+                // A little overlap hides the joints when it is turned.
+                let (bottom, right) = (top + size + 0.15, right + 0.15);
+                quad(mesh, [place(left, top), place(right, top), place(right, bottom), place(left, bottom)], color);
             }
+            from = to;
         }
     }
+}
+
+/// A small view of a theme, in its own colors. With a `time` in seconds, the animal hops.
+pub fn show_sample(ui: &Ui, area: Rect, t: &Theme, time: Option<f32>) {
+    const RADIUS: f32 = 74.0;
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    let center = area.center_bottom() + vec2(0.0, 6.0);
+    let clock = time.unwrap_or(0.0);
+    let mut dots = Dots::new(ui, 700);
+    let mut dice = Dice(0x51F1_5EED ^ u32::from_le_bytes(t.air.color.to_array())); // so no two themes look alike
+    for _ in 0..26 {
+        let speck = Speck { at: vec2(dice.roll(), dice.roll()), depth: dice.roll(), drift: dice.between(-1.0, 1.0) };
+        speck.add_to(&mut dots, area, t, clock);
+    }
+    let inner = RADIUS * HOLE;
+    for row in 0..(RADIUS / (PITCH * 0.866)) as i32 {
+        for column in -20..=20 {
+            let shift = if row % 2 == 0 { 0.0 } else { 0.5 };
+            let home = vec2((column as f32 + shift) * PITCH, -(row as f32 + 0.5) * PITCH * 0.866);
+            let away = home.length();
+            if !(inner..=RADIUS).contains(&away) {
+                continue;
+            }
+            let (along, across) = (1.0 - (-home.y).atan2(home.x) / PI, (away - inner) / (RADIUS - inner) * 2.0 - 1.0);
+            let bright = light(home / away, across, [-0.33, -0.75, 0.57]);
+            let tone = if t.dark { bright } else { 1.0 - 0.8 * bright };
+            let (ink, share) = if along > 0.68 { (t.accent, 0.62 + 0.38 * tone) } else { (t.ink, 0.26 + 0.7 * tone) };
+            dots.add(center + home, PITCH * (0.24 + 0.27 * tone.sqrt()), mix(t.bg, ink, share));
+        }
+    }
+    dots.show(&painter);
+
+    let animal = t.animal;
+    let hop = time.map_or(0.0, |time| (time / animal.hop.1 * PI * 0.7).sin().abs() * animal.hop.0.min(20.0) * 0.8);
+    let picture = if time.is_some() && !animal.flying.is_empty() { animal.flying[(clock * animal.flaps) as usize % animal.flying.len()] } else { animal.awake };
+    let mut mesh = Mesh::default();
+    paint(&mut mesh, picture, t, PIXEL * 1.5, false, |x, y| center + vec2(x, y - RADIUS - hop + 1.0));
+    painter.add(Shape::mesh(mesh));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::theme::Look;
     use egui::pos2;
 
     #[test]
@@ -696,25 +744,26 @@ mod tests {
     }
 
     #[test]
-    fn a_thrown_bunny_always_comes_back() {
-        let (mut bunny, mut dice) = (Bunny::new(), Dice(7));
-        let room = Rect::from_min_max(pos2(-420.0, -240.0), pos2(420.0, 480.0));
-        for (x, y) in [(1500.0, -1500.0), (-1500.0, 200.0), (0.0, -1500.0), (900.0, 1500.0), (0.0, 0.0)] {
-            bunny.at = vec2(20.0, -220.0);
-            bunny.speed = vec2(x, y);
-            bunny.doing = Doing::Falls;
-            let mut seconds = 0.0;
-            while bunny.is_busy() {
-                bunny.live(0.016, 1.0, 160.0, room, &mut dice);
-                seconds += 0.016;
-                assert!(seconds < 20.0, "thrown at {x}, {y}, it never landed");
-            }
-            assert!(bunny.spot.abs() <= EDGE);
+    fn a_thrown_animal_always_comes_back() {
+        for look in Look::ALL {
+            throw(look.theme(true).animal);
         }
     }
 
-    #[test]
-    fn the_pictures_are_straight() {
-        assert!(AWAKE.iter().chain(&ASLEEP).all(|line| line.len() == 17));
+    fn throw(animal: &Animal) {
+        let (mut pet, mut dice) = (Pet::new(), Dice(7));
+        let room = Rect::from_min_max(pos2(-420.0, -240.0), pos2(420.0, 480.0));
+        for (x, y) in [(1500.0, -1500.0), (-1500.0, 200.0), (0.0, -1500.0), (900.0, 1500.0), (0.0, 0.0)] {
+            pet.at = vec2(20.0, -220.0);
+            pet.speed = vec2(x, y);
+            pet.doing = Doing::Falls;
+            let mut seconds = 0.0;
+            while pet.is_busy() {
+                pet.live(0.016, 1.0, 160.0, room, animal, &mut dice);
+                seconds += 0.016;
+                assert!(seconds < 20.0, "thrown at {x}, {y}, it never landed");
+            }
+            assert!(pet.spot.abs() <= EDGE);
+        }
     }
 }
