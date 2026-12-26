@@ -233,6 +233,15 @@ fn a_boost_puts_everything_back() {
         boost
     };
 
+    let pace = |dummy: &Dummy| {
+        let app = dummy.look();
+        let before = system::slow_down(&app).unwrap();
+        system::full_speed(&app, &before);
+        (before[0].priority, before[0].throttling, before[0].memory)
+    };
+    let usual = pace(&busy);
+    assert_eq!(usual.0, BELOW_NORMAL);
+
     let boost = open();
     boost.choose("PCTuneUp-Busy", true).unwrap();
     assert_eq!(boost.update(&with_game(true)), Default::default(), "nothing happens while the switch is off");
@@ -259,13 +268,7 @@ fn a_boost_puts_everything_back() {
     assert!(is_slow(&busy), "a game that closes for a moment does not end the boost");
     assert_eq!(boost.update(&with_game(false)), Default::default());
     assert!(!is_slow(&busy) && plan() == SLOW && !record.exists(), "but its end does");
-    let pace = |dummy: &Dummy| {
-        let app = dummy.look();
-        let before = system::slow_down(&app).unwrap();
-        system::full_speed(&app, &before);
-        (before[0].priority, before[0].throttling, before[0].memory)
-    };
-    assert_eq!(pace(&busy), (BELOW_NORMAL, [0, 0], 5), "the app runs exactly as before");
+    assert_eq!(pace(&busy), usual, "the app runs exactly as before");
 
     // The app is ended in the middle of a game, and started again later.
     boost.update(&with_game(true));
@@ -273,7 +276,7 @@ fn a_boost_puts_everything_back() {
     drop(boost);
     let boost = open();
     assert!(!is_slow(&busy) && plan() == SLOW && !record.exists(), "the next start puts back what was left");
-    assert_eq!(pace(&busy), (BELOW_NORMAL, [0, 0], 5));
+    assert_eq!(pace(&busy), usual);
     assert!(boost.choices().on && boost.choices().holds("pctuneup-busy") && !boost.choices().holds("pctuneup-other"), "and the choices are kept");
 
     // The user picks another plan during the game. That choice stays.

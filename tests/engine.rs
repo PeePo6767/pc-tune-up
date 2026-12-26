@@ -289,16 +289,21 @@ fn an_app_can_be_slowed_down_and_sped_up() {
     let app = look();
     let before = system::slow_down(&app);
     let slowed = look().slowed;
-    let known = before.as_ref().is_some_and(|b| b.len() == 1 && b[0].priority == BELOW_NORMAL && b[0].memory == 5);
+    let known = before.as_ref().is_some_and(|b| b.len() == 1 && b[0].priority == BELOW_NORMAL);
+    // Asking again tells how it runs now. How it started differs: programs on build servers begin with less.
+    const IDLE: u32 = 0x40;
+    let during = system::slow_down(&app).unwrap_or_default();
+    let is_held = during.iter().all(|p| p.priority == IDLE && p.memory <= 2) && during.len() == 1;
     let stale = RunningApp { ids: vec![ProcessId { created: app.ids[0].created - 1, ..app.ids[0] }], ..app.clone() };
     let refuses_stale = !system::full_speed(&stale, &[]) && look().slowed;
     let restored = system::full_speed(&app, before.as_deref().unwrap_or_default());
     let again = system::slow_down(&look()).unwrap_or_default();
-    let is_back = again == before.unwrap_or_default();
+    let is_back = Some(&again) == before.as_ref();
     dummy.kill().unwrap();
     dummy.wait().unwrap();
     assert!(!app.slowed, "an ordinary app is not shown as slowed down");
-    assert!(slowed && known, "slowing down works, and the old priority is noted");
+    assert!(slowed && is_held, "slowing down works: {during:?}");
+    assert!(known, "and the old priority is noted: {before:?}");
     assert!(refuses_stale, "a reused process id is left alone");
     assert!(restored && is_back, "full speed brings back the old priority");
     for _ in 0..50 {
