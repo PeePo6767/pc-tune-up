@@ -1,4 +1,4 @@
-//! Two settings of the NVIDIA driver, changed through NVIDIA's own library, which comes with the driver.
+//! A few settings of the NVIDIA driver, changed through NVIDIA's own library, which comes with the driver.
 //! Numbers and layouts are those of NVIDIA's public NVAPI headers.
 
 use std::ffi::c_void;
@@ -9,7 +9,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_
 use windows::Win32::UI::Shell::FOLDERID_System;
 use windows::core::{s, w};
 
-use crate::win;
+use crate::{hardware, win};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Setting {
@@ -17,6 +17,8 @@ pub enum Setting {
     FullPower,
     /// Lets the processor prepare one picture ahead instead of up to three.
     LowLatency,
+    /// The most pictures per second any game makes.
+    FrameLimit,
 }
 
 impl Setting {
@@ -24,11 +26,31 @@ impl Setting {
         match self {
             Self::FullPower => 0x1057_EB71,
             Self::LowLatency => 0x007B_A09E,
+            Self::FrameLimit => 0x1083_5002,
         }
     }
 
-    /// The value that puts it on. Both happen to use the same one.
-    pub const ON: u32 = 1;
+    /// The value that puts it on.
+    fn value(self) -> u32 {
+        match self {
+            Self::FullPower | Self::LowLatency => 1,
+            Self::FrameLimit => frame_limit(hardware::fastest_screen()),
+        }
+    }
+
+    fn is_on(self, value: u32) -> bool {
+        match self {
+            Self::FullPower | Self::LowLatency => value == 1,
+            Self::FrameLimit => value != 0, // the user may have chosen a limit of their own
+        }
+    }
+}
+
+/// A little below what the screen can show, the way NVIDIA's own Reflex does it: 138 on a screen with 144 pictures per second.
+/// At the full speed, games on a G-SYNC screen would wait for the screen, and answer later.
+pub fn frame_limit(screen: u32) -> u32 {
+    const MOST: u32 = 1023;
+    screen.saturating_sub((screen * screen).div_ceil(3600)).clamp(30, MOST)
 }
 
 type Handle = *mut c_void;
@@ -175,7 +197,7 @@ pub fn read(setting: Setting, scope: Scope) -> Option<bool> {
     };
     let current = entry.current;
     match status {
-        0 => Some(current[0] == Setting::ON),
+        0 => Some(setting.is_on(current[0])),
         NOT_SET => Some(false),
         _ => None,
     }
@@ -194,7 +216,7 @@ pub fn write(setting: Setting, on: bool, scope: Scope) -> Result<(), String> {
                     version: version::<Entry>(), name: [0; 2048], id: setting.id(), kind: 0, location: 0, is_predefined: 0, has_predefined: 0,
                     predefined: [0; 1025], current: [0; 1025],
                 });
-                entry.current = { let mut value = [0; 1025]; value[0] = Setting::ON; value };
+                entry.current = { let mut value = [0; 1025]; value[0] = setting.value(); value };
                 let set: unsafe extern "C" fn(Handle, Handle, *mut Entry) -> i32 = transmute(session.function(0x577D_D202)?);
                 set(session.handle, profile, &mut *entry)
             } else {

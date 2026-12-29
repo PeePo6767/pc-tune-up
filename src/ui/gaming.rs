@@ -1,20 +1,23 @@
 //! More of the PC for games: the boost, the games it works for, and what else decides how smoothly they run.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Ui, pos2};
-use windows::Win32::Foundation::SYSTEMTIME;
 
-use super::settings::{Picked, show_hardware_rows, show_group};
+use super::checks::{Checks, Fix};
 use super::pictures::{Picture, Subject};
+use super::report::show_report;
 use super::scene::Stage;
+use super::settings::{Picked, show_group};
 use super::theme::theme;
 use super::{App, SAMPLE_EVERY, WINDOWS_SYMBOL, widgets as w};
 use crate::boost::{self, Choices, Status};
 use crate::care::{self, Job};
 use crate::format;
 use crate::games::Game;
-use crate::graphics::{Card, Graphics};
+use crate::graphics::Graphics;
+use crate::monitor::{Diary, Look};
 use crate::settings::Group;
 use crate::system::RunningApp;
 use crate::win;
@@ -24,8 +27,6 @@ const GAME_SYMBOL: &str = "\u{E7FC}";
 const FEW: usize = 5;
 /// New games count for the boost after this time, even when nobody opens the page.
 const LOOK_AGAIN: Duration = Duration::from_secs(10 * 60);
-/// In months. By then, a driver has usually missed a few that were made for new games.
-const OLD_DRIVER: u32 = 6;
 
 struct GameRow {
     game: Game,
@@ -33,16 +34,28 @@ struct GameRow {
     could_load_faster: bool,
 }
 
-#[derive(Default)]
-enum Lag {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Part {
     #[default]
-    Unknown,
-    Checking,
-    Known(&'static str, String),
+    Play,
+    Settings,
+    Checks,
 }
 
-#[derive(Default)]
+impl Part {
+    const ALL: [Self; 3] = [Self::Play, Self::Settings, Self::Checks];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Play => "Play",
+            Self::Settings => "Settings for games",
+            Self::Checks => "Checks and fixes",
+        }
+    }
+}
+
 pub struct Gaming {
+    part: Part,
     choices: Choices,
     pub(super) status: Status,
     /// None until they have been looked up.
@@ -53,12 +66,26 @@ pub struct Gaming {
     all_games: bool,
     choosing: bool,
     note: String,
-    graphics: Option<Graphics>,
-    lag: Lag,
+    pub(super) graphics: Option<Graphics>,
     changing_scheduling: bool,
+    pub(super) checks: Checks,
+    diary: Diary,
 }
 
 impl Gaming {
+    pub(super) fn new(diary: &Path) -> Self {
+        Self {
+            part: Default::default(), choices: Default::default(), status: Default::default(), games: None, looked: None, expecting: None, all_games: false,
+            choosing: false, note: String::new(), graphics: None, changing_scheduling: false, checks: Default::default(), diary: Diary::open(diary.into()),
+        }
+    }
+
+    /// For when the window closes.
+    pub(super) fn close(&mut self) {
+        self.checks.stop();
+        self.diary.end();
+    }
+
     /// Whether to keep looking at what runs while the window is minimized.
     pub(super) fn is_watching(&self) -> bool {
         self.choices.on || self.status.game.is_some() || self.expecting.is_some_and(|since| since.elapsed() < LOOK_AGAIN)
@@ -112,6 +139,12 @@ impl App {
         } else if let Some(game) = &self.gaming.status.game {
             self.gaming.note = format!("{game} has ended, and everything is as it was before.");
             self.gaming.expecting = None;
+            self.gaming.diary.end();
+        }
+        if let Some(game) = status.game.as_ref().filter(|_| !status.ending) {
+            let memory = self.vitals.as_ref().map_or(0.0, |v| v.memory_used_share());
+            let look = Look { card: self.card, processor: self.cpu as f32, thread: status.thread as f32, memory: memory as f32 };
+            self.gaming.diary.hear(game, &look);
         }
         if status.ending {
             // Look again soon, so everything is back quickly after a game.
@@ -179,15 +212,6 @@ impl App {
         self.load_games();
     }
 
-    fn check_lag(&mut self) {
-        self.gaming.lag = Lag::Checking;
-        let measure = self.pc.lag;
-        self.spawn(move || measure().map(|lag| lag.verdict()), |app, verdict| {
-            let (title, detail) = verdict.unwrap_or(("Offline", "This PC is not connected to a network.".into()));
-            app.gaming.lag = Lag::Known(title, detail);
-        });
-    }
-
     fn flip_scheduling(&mut self) {
         let Some(now) = self.gaming.graphics.as_ref().and_then(|g| g.scheduling) else { return };
         let job = if now.after_restart { Job::SchedulingOff } else { Job::SchedulingOn };
@@ -215,7 +239,7 @@ impl App {
 
     pub(super) fn show_gaming(&mut self, ui: &mut Ui) {
         let mut wish = None;
-        w::scroll(ui, "gaming", |ui| {
+        w::scroll(ui, self.gaming.part.name(), |ui| {
             let news = match &self.gaming.status {
                 Status { game: Some(game), held, full_power, .. } => playing_text(game, held.len(), *full_power),
                 _ => self.gaming.note.clone(),
@@ -227,15 +251,37 @@ impl App {
                 picture: Picture::new(Subject::Road).shares(if self.gaming.choices.on { 1.0 } else { 0.0 }, 0.0),
                 margin: 0.0,
             }, |_| None);
-            self.show_boost_rows(ui, &mut wish);
-            self.show_games(ui, &mut wish);
-            self.show_game_switches(ui, &mut wish);
-            self.show_checks(ui, &mut wish);
+            let chosen = Part::ALL.iter().position(|p| *p == self.gaming.part).unwrap_or(0);
+            if let Some(i) = w::tabs(ui, &Part::ALL.map(Part::name), chosen) {
+                wish = Some(Wish::Go(Part::ALL[i]));
+            }
+            match self.gaming.part {
+                Part::Play => {
+                    ui.add_space(12.0);
+                    self.show_boost_rows(ui, &mut wish);
+                    show_report(ui, &self.gaming.diary, self.gaming.choices.on);
+                    self.show_games(ui, &mut wish);
+                }
+                Part::Settings => self.show_game_switches(ui, &mut wish),
+                Part::Checks => self.show_checks(ui, &mut wish),
+            }
             ui.add_space(28.0);
         });
         match wish {
             None => {}
+            Some(Wish::Go(part)) => {
+                self.gaming.part = part;
+                self.ctx.request_repaint();
+            }
             Some(Wish::Boost) => self.turn_boost(),
+            Some(Wish::Aim) => {
+                let done = self.pc.boost.change(|c| c.aim = !c.aim);
+                self.report_choice(done);
+            }
+            Some(Wish::Screen) => {
+                let done = self.pc.boost.change(|c| c.screen = !c.screen);
+                self.report_choice(done);
+            }
             Some(Wish::Choose) => self.gaming.choosing = !self.gaming.choosing,
             Some(Wish::Hold(process, hold)) => {
                 let done = self.pc.boost.choose(&process, hold);
@@ -248,6 +294,10 @@ impl App {
             Some(Wish::Switches(group, picked)) => self.change_switches(group, picked),
             Some(Wish::Scheduling) => self.flip_scheduling(),
             Some(Wish::Lag) => self.check_lag(),
+            Some(Wish::Regions) => self.find_regions(),
+            Some(Wish::AllPlaces) => self.gaming.checks.show_all_places(),
+            Some(Wish::Mouse) => self.check_mouse(),
+            Some(Wish::Fix(fix)) => self.fix(fix),
             Some(Wish::RestartDriver) => self.ask_to_restart_driver(),
             Some(Wish::Open(place)) => self.open(place, ""),
         }
@@ -259,6 +309,14 @@ impl App {
             let detail = "Notices when a game starts. Holds back the apps you choose, and keeps the processor at full speed until the game ends. PC Tune-Up has to stay open for that, but can be minimized.";
             if w::switch_row(ui, true, "\u{E945}", "Game boost", detail, g.choices.on, true) {
                 *wish = Some(Wish::Boost);
+            }
+            let detail = "Switches mouse acceleration off while you play, so the same hand movement always moves your aim equally far. Your desktop stays as it is.";
+            if w::switch_row(ui, false, "\u{E962}", "Steady aim", detail, g.choices.aim, true) {
+                *wish = Some(Wish::Aim);
+            }
+            let detail = "Playing with a controller doesn't count as using the PC, so Windows may turn the screen off in the middle of a game.";
+            if w::switch_row(ui, false, "\u{E7F4}", "Keep the screen on", detail, g.choices.screen, true) {
+                *wish = Some(Wish::Screen);
             }
             let mut apps: Vec<&RunningApp> = self.apps.iter().filter(|a| boost::is_offered(a)).collect();
             let held: Vec<&str> = apps.iter().filter(|a| g.choices.holds(&a.process)).map(|a| a.name.as_str()).collect();
@@ -308,7 +366,7 @@ impl App {
                     let play = game.start.as_ref().map(|_| w::Button::new("Play").name(format!("Play {}", game.name)).enabled(!is_playing));
                     let remove = game.added().map(|_| w::Button::new("Remove").name(format!("Remove {}", game.name)));
                     let aside: f32 = [&play, &remove].into_iter().flatten().map(|b| b.size(ui).x + 8.0).sum();
-                    let stack = w::Stack::compact(ui, &game.name, &about(row, is_playing), ui.available_width() - 44.0 - aside - 16.0);
+                    let stack = w::Stack::compact(ui, &game.name, &about(row, is_playing, self.gaming.diary.played(&game.name)), ui.available_width() - 44.0 - aside - 16.0);
                     let area = w::row(ui, i == 0, 9.0, stack.height().max(38.0));
                     let middle = area.center().y;
                     w::tile(ui, &mut self.icons, area.left(), middle, game.icon.as_deref(), GAME_SYMBOL);
@@ -341,7 +399,7 @@ impl App {
     }
 
     fn show_game_switches(&mut self, ui: &mut Ui, wish: &mut Option<Wish>) {
-        w::section(ui, "Windows settings for games", 32.0, 12.0);
+        w::section(ui, "Windows", 24.0, 12.0);
         w::list(ui, |ui| {
             if let Some(picked) = show_group(ui, &self.settings, Group::Games) {
                 *wish = Some(Wish::Switches(Group::Games, picked));
@@ -364,63 +422,14 @@ impl App {
             });
         }
     }
-
-    fn show_checks(&mut self, ui: &mut Ui, wish: &mut Option<Wish>) {
-        w::section(ui, "Worth checking", 32.0, 12.0);
-        w::list(ui, |ui| {
-            let (name, detail, action, enabled) = match &self.gaming.lag {
-                Lag::Unknown => ("Lag", "Asks your router and the internet 30 times each, and tells you where lag comes from. Takes a few seconds.", "Check for lag", true),
-                Lag::Checking => ("Lag", "Checking. Pause downloads for a fair result...", "Checking...", false),
-                Lag::Known(title, detail) => (*title, detail.as_str(), "Check again", true),
-            };
-            if w::action_row(ui, true, "\u{E704}", name, detail, w::Button::new(action).enabled(enabled)) {
-                *wish = Some(Wish::Lag);
-            }
-            let Some(graphics) = &self.gaming.graphics else { return };
-            for (i, card) in graphics.cards.iter().enumerate() {
-                let (detail, is_old) = driver_text(card, win::date_number(win::now()).unwrap_or(0));
-                match card.maker.page().filter(|_| is_old) {
-                    Some(page) => {
-                        let button = w::Button::new("Get a newer one").name(format!("Get a newer driver for {}", card.name));
-                        if ui.push_id(("card", i), |ui| w::action_row(ui, false, "\u{E950}", &card.name, &detail, button)).inner {
-                            *wish = Some(Wish::Open(page));
-                        }
-                    }
-                    None => w::text_row(ui, false, "\u{E950}", &card.name, &detail),
-                }
-            }
-            if graphics.cards.len() > 1 {
-                let detail = "Windows picks one for each game. If a game is slow, choose High performance for it in the graphics settings.";
-                if w::action_row(ui, false, "\u{E9E9}", "This PC has more than one graphics card", detail, w::Button::new("Open graphics settings")) {
-                    *wish = Some(Wish::Open("ms-settings:display-advancedgraphics"));
-                }
-            }
-            let detail = "Restarting the graphics driver often helps, without restarting the PC.";
-            if w::action_row(ui, false, "\u{E7F4}", "Frozen or flickering picture", detail, w::Button::new("Restart driver")) {
-                *wish = Some(Wish::RestartDriver);
-            }
-            if graphics.on_battery {
-                let detail = "Games run much slower then. Plug in the charger, and the boost can speed up the processor too.";
-                w::text_row(ui, false, "\u{E83F}", "This PC runs on its battery", detail);
-            }
-            if graphics.memory_integrity {
-                let detail = "It protects Windows from harmful drivers, and can cost some speed in games. Best left on: some anti-cheat programs ask for it.";
-                if w::action_row(ui, false, "\u{EA18}", "Memory integrity is on", detail, w::Button::new("Open Windows Security")) {
-                    *wish = Some(Wish::Open("windowsdefender://coreisolation"));
-                }
-            }
-            if let Some(checkup) = &self.checkup
-                && show_hardware_rows(ui, &checkup.hardware, false, true)
-            {
-                *wish = Some(Wish::Open("ms-settings:display-advanced"));
-            }
-        });
-    }
 }
 
 /// What the user clicked. It happens after the page is drawn.
-enum Wish {
+pub(super) enum Wish {
+    Go(Part),
     Boost,
+    Aim,
+    Screen,
     Choose,
     Hold(String, bool),
     Play(Game),
@@ -430,6 +439,10 @@ enum Wish {
     Switches(Group, Picked),
     Scheduling,
     Lag,
+    Regions,
+    AllPlaces,
+    Mouse,
+    Fix(Fix),
     RestartDriver,
     Open(&'static str),
 }
@@ -445,31 +458,22 @@ fn playing_text(game: &str, held: usize, full_power: bool) -> String {
 }
 
 /// The line below the name of a game.
-fn about(row: &GameRow, is_playing: bool) -> String {
+fn about(row: &GameRow, is_playing: bool, seconds: f64) -> String {
     let game = &row.game;
     if is_playing {
         return "Playing now".into();
     }
+    let time = (seconds >= 60.0).then(|| format!("{} with the boost", format::time(seconds)));
     if game.start.is_none() {
-        return "Start it the usual way, and the boost notices it.".into();
+        let time = time.map(|t| format!("{t}. ")).unwrap_or_default();
+        return format!("{time}Start it the usual way, and the boost notices it.");
     }
     let mut parts = vec![game.shop.unwrap_or("Added by you").to_owned()];
     parts.extend(game.size.map(format::size));
     if game.played > 0 {
         parts.push(format!("last played {}", win::short_date(win::from_unix(game.played))));
     }
+    parts.extend(time);
     let slow = if row.could_load_faster { ". On a hard disk: it loads faster from your solid-state drive" } else { "" };
     format!("{}{slow}", parts.join(", "))
-}
-
-/// What to say about a driver, and whether there is probably a newer one.
-fn driver_text(card: &Card, today: u32) -> (String, bool) {
-    let Some(date) = card.date else { return (format!("Driver {}.", card.driver), false) };
-    let parts = SYSTEMTIME { wYear: (date / 10_000) as u16, wMonth: (date / 100 % 100) as u16, wDay: (date % 100) as u16, ..Default::default() };
-    let from = format!("Driver {} from {}.", card.driver, win::date_text(&parts));
-    match card.driver_age(today) {
-        Some(months) if months >= OLD_DRIVER => (format!("{from} That is {months} months old, and newer ones often make new games run better."), true),
-        Some(_) => (format!("{from} That is recent enough."), false),
-        None => (from, false),
-    }
 }

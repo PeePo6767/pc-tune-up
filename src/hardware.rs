@@ -50,6 +50,11 @@ impl Hardware {
     }
 }
 
+/// Pictures per second of the fastest screen, as it is set now.
+pub(crate) fn fastest_screen() -> u32 {
+    screens().iter().map(|s| s.now).max().unwrap_or(60)
+}
+
 fn screens() -> Vec<Screen> {
     let mut list = Vec::new();
     for index in 0.. {

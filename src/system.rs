@@ -106,6 +106,8 @@ pub struct RunningApp {
     pub path: Option<PathBuf>,
     pub memory: u64,
     pub cpu: f64,
+    /// How much of one processor core its busiest part uses. Only known for a program with a window.
+    pub busiest: f64,
     pub can_close: bool,
     /// Empty when it has no window to show.
     pub windows: Vec<Window>,
@@ -136,10 +138,12 @@ struct Raw {
     cpu: i64,
     memory: u64,
     priority: i32,
+    /// The processor time of each of its threads, by their numbers. Only for the programs that were asked about.
+    threads: Vec<(u64, i64)>,
 }
 
-/// Every process, in one call.
-fn snapshot() -> Vec<Raw> {
+/// Every process, in one call. Goes into detail for those that `wanted` picks.
+fn snapshot(wanted: impl Fn(u32) -> bool) -> Vec<Raw> {
     const PROCESS_INFORMATION: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(5);
     let mut buffer: Vec<u64> = vec![0; 1 << 17]; // u64, so the records are aligned
     loop {
@@ -170,6 +174,12 @@ fn snapshot() -> Vec<Raw> {
                 let length = at.add(56).cast::<u16>().read_unaligned() as usize / 2;
                 let name = at.add(64).cast::<*const u16>().read_unaligned();
                 let image = if name.is_null() { "System".to_owned() } else { String::from_utf16_lossy(std::slice::from_raw_parts(name, length)) };
+                // The threads follow the process, 80 bytes for each.
+                let count = if wanted(pid) { at.add(4).cast::<u32>().read_unaligned() as usize } else { 0 };
+                let threads = (0..count).map(|i| {
+                    let number = |offset: usize| at.add(256 + i * 80 + offset).cast::<i64>().read_unaligned();
+                    (number(48) as u64, number(0) + number(8))
+                });
                 let short = image.len().checked_sub(4).filter(|&n| image.is_char_boundary(n) && image[n..].eq_ignore_ascii_case(".exe"));
                 list.push(Raw {
                     pid,
@@ -179,6 +189,7 @@ fn snapshot() -> Vec<Raw> {
                     cpu: number(40) + number(48),
                     memory: number(8).max(0) as u64, // the private working set
                     priority: at.add(72).cast::<i32>().read_unaligned(),
+                    threads: threads.collect(),
                 });
             }
             let next = at.cast::<u32>().read_unaligned();
@@ -192,7 +203,7 @@ fn snapshot() -> Vec<Raw> {
 
 /// Also true when Windows does not say, because the answer decides whether files may be deleted.
 pub fn is_running(process: &str) -> bool {
-    let all = snapshot();
+    let all = snapshot(|_| false);
     all.is_empty() || all.iter().any(|p| p.name.eq_ignore_ascii_case(process))
 }
 
@@ -204,6 +215,7 @@ struct Identity {
 
 pub struct ProcessMonitor {
     last: HashMap<u32, (i64, i64)>, // created, processor time
+    last_threads: HashMap<u64, i64>,
     last_time: Option<Instant>,
     identities: HashMap<u32, Identity>,
     own_pid: u32,
@@ -221,6 +233,7 @@ impl Default for ProcessMonitor {
         let windows = win::known_folder(&FOLDERID_Windows).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         Self {
             last: HashMap::new(),
+            last_threads: HashMap::new(),
             last_time: None,
             identities: HashMap::new(),
             own_pid,
@@ -237,8 +250,9 @@ impl ProcessMonitor {
     pub fn read(&mut self) -> Vec<RunningApp> {
         let now = Instant::now();
         let elapsed = self.last_time.replace(now).map(|t| (now - t).as_secs_f64() * 1e7);
-        let processes = snapshot();
         let mut windows = main_windows();
+        let processes = snapshot(|pid| windows.contains_key(&pid));
+        let mut threads = HashMap::new();
         let mut groups: HashMap<String, RunningApp> = HashMap::new();
         let mut times = HashMap::with_capacity(processes.len());
 
@@ -277,11 +291,15 @@ impl ProcessMonitor {
                 && created == p.created && elapsed > 0.0
             {
                 app.cpu += ((p.cpu - cpu) as f64 / elapsed / self.processors).max(0.0);
+                let worked = p.threads.iter().filter_map(|(thread, time)| Some(time - self.last_threads.get(thread)?)).max();
+                app.busiest = app.busiest.max((worked.unwrap_or(0) as f64 / elapsed).clamp(0.0, 1.0));
             }
+            threads.extend(p.threads);
         }
 
         self.identities.retain(|pid, _| times.contains_key(pid));
         self.last = times;
+        self.last_threads = threads;
         let mut apps: Vec<RunningApp> = groups.into_values().collect();
         for app in &mut apps {
             // Some programs choose a low priority themselves, so look for the other half of it too.

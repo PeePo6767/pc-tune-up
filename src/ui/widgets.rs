@@ -508,6 +508,38 @@ pub fn menu_item(ui: &mut Ui, rect: Rect, symbol: &str, text: &str, selected: bo
     response.clicked()
 }
 
+/// The parts of a page that has several. The picture of the page stands on it. Returns the one the user picks.
+pub fn tabs(ui: &mut Ui, names: &[&str], chosen: usize) -> Option<usize> {
+    const HEIGHT: f32 = 44.0;
+    const EDGE: f32 = 5.0;
+    let t = theme(ui);
+    let area = block(ui, HEIGHT);
+    ui.painter().rect(area, 9.0, t.field, Stroke::new(1.0, t.edge), StrokeKind::Inside);
+    let inner = area.shrink(EDGE);
+    let width = (inner.width() - EDGE * (names.len() - 1) as f32) / names.len() as f32;
+    let mut picked = None;
+    for (i, name) in names.iter().enumerate() {
+        let rect = Rect::from_min_size(inner.min + vec2(i as f32 * (width + EDGE), 0.0), vec2(width, inner.height()));
+        let selected = i == chosen;
+        let response = interact(ui, rect, ui.scope_id().with(("tab", name)), true);
+        response.widget_info(|| WidgetInfo::labeled(Role::Tab, true, *name));
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_selected(selected));
+        if selected {
+            ui.painter().rect(rect, 6.0, t.chosen, Stroke::new(1.0, t.chosen_edge), StrokeKind::Inside);
+        } else if response.hovered() {
+            ui.painter().rect_filled(rect, 6.0, t.chosen.gamma_multiply(0.4));
+        }
+        let color = if selected || response.hovered() { t.ink } else { t.muted };
+        let label = one_line(ui, name, STRONG, color, width - 12.0);
+        ui.painter().galley(rect.center() - label.size() / 2.0, label, Color32::PLACEHOLDER);
+        focus_ring(ui, &response, 1.0, 7.0);
+        if response.clicked() && !selected {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
 /// Draws a row's symbol, if it has one.
 fn lead(ui: &Ui, area: Rect, symbol: &str) {
     if !symbol.is_empty() {
@@ -527,6 +559,20 @@ pub fn action_row(ui: &mut Ui, first: bool, symbol: &str, name: &str, detail: &s
     lead(ui, area, symbol);
     stack.show(ui, area.left() + indent(symbol), area.center().y);
     button.show(ui, Align2::RIGHT_CENTER, area.right_center()).clicked()
+}
+
+/// A row for something that takes a while: how far it is, and a button to stop it.
+pub fn progress_row(ui: &mut Ui, first: bool, symbol: &str, name: &str, detail: &str, share: f32, button: Button) -> bool {
+    const BAR: f32 = 160.0;
+    let width = button.size(ui).x + 24.0 + BAR;
+    let stack = Stack::new(ui, name, detail, ui.available_width() - indent(symbol) - width - 24.0);
+    let area = row(ui, first, 14.0, stack.height().max(button.size(ui).y));
+    lead(ui, area, symbol);
+    stack.show(ui, area.left() + indent(symbol), area.center().y);
+    let button = button.show(ui, Align2::RIGHT_CENTER, area.right_center());
+    let bar = Rect::from_min_size(pos2(button.rect.left() - 24.0 - BAR, area.center().y - 5.0), vec2(BAR, 10.0));
+    dots(ui, bar, &[(0.0, share, theme(ui).accent)]);
+    button.clicked()
 }
 
 /// A row with a switch on the right. Returns true when the user flips it.

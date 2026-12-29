@@ -317,17 +317,18 @@ fn an_app_can_be_slowed_down_and_sped_up() {
 
 #[test]
 fn drive_jobs_use_only_fixed_commands() {
-    let command = |job: Job| {
-        let (tool, arguments) = job.command("C:");
-        format!("{tool} {}", arguments.join(" "))
+    let commands = |job: Job| {
+        job.commands("C:").into_iter().map(|(tool, arguments)| format!("{tool} {}", arguments.join(" "))).collect::<Vec<_>>().join(", ")
     };
-    assert_eq!(Job::ALL.map(command), [
+    assert_eq!(Job::ALL.map(commands), [
         "defrag.exe C: /O",
         "Dism.exe /Online /Cleanup-Image /StartComponentCleanup",
         "powercfg.exe /hibernate off",
         "powercfg.exe /hibernate on",
         r"reg.exe add HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers /v HwSchMode /t REG_DWORD /d 2 /f",
         r"reg.exe add HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers /v HwSchMode /t REG_DWORD /d 1 /f",
+        "net.exe stop Audiosrv /y, net.exe start Audiosrv",
+        "net.exe stop bthserv /y, net.exe start bthserv",
     ]);
     for bad in [&[][..], &["format"], &["optimize", "D:"], &["optimize & calc"], &[""]] {
         let arguments: Vec<String> = bad.iter().map(|s| s.to_string()).collect();

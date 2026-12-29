@@ -108,11 +108,15 @@ pub enum Job {
     /// The graphics card plans its own work, from the next restart on.
     SchedulingOn,
     SchedulingOff,
+    RestartSound,
+    RestartBluetooth,
 }
 
 impl Job {
-    pub const ALL: [Self; 6] =
-        [Self::Optimize, Self::RemoveOldUpdates, Self::HibernationOff, Self::HibernationOn, Self::SchedulingOn, Self::SchedulingOff];
+    pub const ALL: [Self; 8] = [
+        Self::Optimize, Self::RemoveOldUpdates, Self::HibernationOff, Self::HibernationOn, Self::SchedulingOn, Self::SchedulingOff,
+        Self::RestartSound, Self::RestartBluetooth,
+    ];
 
     /// How the app names this job to its administrator copy.
     pub fn word(self) -> &'static str {
@@ -123,23 +127,29 @@ impl Job {
             Self::HibernationOn => "hibernation-on",
             Self::SchedulingOn => "scheduling-on",
             Self::SchedulingOff => "scheduling-off",
+            Self::RestartSound => "restart-sound",
+            Self::RestartBluetooth => "restart-bluetooth",
         }
     }
 
-    /// The Windows tool that does it, and what to pass along.
-    pub fn command(self, drive: &str) -> (&'static str, Vec<String>) {
+    /// The Windows tools that do it, one after the other, and what to pass along. Only the last one has to work out.
+    pub fn commands(self, drive: &str) -> Vec<(&'static str, Vec<String>)> {
         // The same value that the Windows settings change.
         let scheduling = |value| vec!["add", r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "/v", "HwSchMode", "/t", "REG_DWORD", "/d", value, "/f"];
-        let (tool, arguments) = match self {
+        // Stopping fails when the service isn't running, which is fine. "/y" also stops what depends on it.
+        let restart = |service| vec![("net.exe", vec!["stop", service, "/y"]), ("net.exe", vec!["start", service])];
+        let steps = match self {
             // Picks what suits the drive: TRIM for solid-state drives, defragmenting for hard disks.
-            Self::Optimize => ("defrag.exe", vec![drive, "/O"]),
-            Self::RemoveOldUpdates => ("Dism.exe", vec!["/Online", "/Cleanup-Image", "/StartComponentCleanup"]),
-            Self::HibernationOff => ("powercfg.exe", vec!["/hibernate", "off"]),
-            Self::HibernationOn => ("powercfg.exe", vec!["/hibernate", "on"]),
-            Self::SchedulingOn => ("reg.exe", scheduling("2")),
-            Self::SchedulingOff => ("reg.exe", scheduling("1")),
+            Self::Optimize => vec![("defrag.exe", vec![drive, "/O"])],
+            Self::RemoveOldUpdates => vec![("Dism.exe", vec!["/Online", "/Cleanup-Image", "/StartComponentCleanup"])],
+            Self::HibernationOff => vec![("powercfg.exe", vec!["/hibernate", "off"])],
+            Self::HibernationOn => vec![("powercfg.exe", vec!["/hibernate", "on"])],
+            Self::SchedulingOn => vec![("reg.exe", scheduling("2"))],
+            Self::SchedulingOff => vec![("reg.exe", scheduling("1"))],
+            Self::RestartSound => restart("Audiosrv"),
+            Self::RestartBluetooth => restart("bthserv"),
         };
-        (tool, arguments.into_iter().map(String::from).collect())
+        steps.into_iter().map(|(tool, arguments)| (tool, arguments.into_iter().map(String::from).collect())).collect()
     }
 }
 
@@ -159,9 +169,13 @@ pub fn run(job: Job) -> Result<bool, String> {
 pub fn run_from_arguments(arguments: &[String]) -> i32 {
     let [word] = arguments else { return 2 };
     let Some(job) = Job::ALL.into_iter().find(|j| j.word() == word) else { return 2 };
-    let (tool, arguments) = job.command(&windows_drive());
     const DONE_AFTER_RESTART: i32 = 3010;
-    match win::run_tool(tool, &arguments) {
+    // Every step runs, one after the other, and the last one says how it went.
+    let mut last = None;
+    for (tool, arguments) in job.commands(&windows_drive()) {
+        last = win::run_tool(tool, &arguments);
+    }
+    match last {
         Some(DONE_AFTER_RESTART) => 0,
         Some(code) => code,
         None => 1,

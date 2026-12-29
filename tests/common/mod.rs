@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use pc_tune_up::boost::Controls;
 use pc_tune_up::power::Power;
 use pc_tune_up::services::SpeedTest;
 use pc_tune_up::speedtest::{self, Server};
@@ -85,9 +86,10 @@ impl Drop for Dummy {
     }
 }
 
-/// Power settings that nothing can change.
-pub fn no_power() -> Power {
-    Power { read: || None, write: |_| Err("Not in a test.".into()), faster: |_| None }
+/// A boost that changes nothing in Windows.
+pub fn no_controls() -> Controls {
+    let power = Power { read: || None, write: |_| Err("Not in a test.".into()), faster: |_| None };
+    Controls { power, read_mouse: || [0; 3], write_mouse: |_| false, keep_screen_on: |_| {} }
 }
 
 /// Works for files and folders.

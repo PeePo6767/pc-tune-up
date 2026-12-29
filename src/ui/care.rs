@@ -32,7 +32,7 @@ impl App {
             Job::RemoveOldUpdates => "Removing replaced updates. This can take 10 minutes or more, and you can keep using the PC.",
             Job::HibernationOff => "Turning hibernation off...",
             Job::HibernationOn => "Turning hibernation on...",
-            Job::SchedulingOn | Job::SchedulingOff => return, // these belong to the Gaming page
+            Job::SchedulingOn | Job::SchedulingOff | Job::RestartSound | Job::RestartBluetooth => return, // these belong to the Gaming page
         };
         self.care.busy = Some(job);
         self.care.status = status.into();
@@ -49,7 +49,7 @@ impl App {
                 (Ok(true), Job::HibernationOff) => format!("Hibernation is off. That freed {}.", format::size(old.hibernation)),
                 (Ok(true), Job::HibernationOn) => "Hibernation is on.".into(),
                 (Ok(true), Job::RemoveOldUpdates) => "Replaced updates are gone.".into(),
-                (Ok(true), Job::SchedulingOn | Job::SchedulingOff) => String::new(),
+                (Ok(true), _) => String::new(),
             };
             app.sample_then(move |app| {
                 if !is_done || job != Job::RemoveOldUpdates {
@@ -68,7 +68,7 @@ impl App {
 
     fn ask_for_job(&mut self, job: Job, drive: &DriveCare) {
         let (title, text, yes) = match job {
-            Job::Optimize | Job::HibernationOn | Job::SchedulingOn | Job::SchedulingOff => return self.start_job(job),
+            Job::Optimize | Job::HibernationOn | Job::SchedulingOn | Job::SchedulingOff | Job::RestartSound | Job::RestartBluetooth => return self.start_job(job),
             Job::RemoveOldUpdates => (
                 "Remove replaced Windows updates?",
                 "Windows deletes the old versions of files that its updates have replaced. Your own files are not touched.\n\nThis can't be undone, and can take 10 minutes or more.".to_owned(),

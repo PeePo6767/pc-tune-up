@@ -99,6 +99,7 @@ pub enum Tweak {
     EndTask,
     LowLatency,
     FullPower,
+    FrameLimit,
 }
 
 /// The page a switch is on.
@@ -121,9 +122,9 @@ const USUAL_MENU_DELAY: u32 = 400;
 const USUAL_MOUSE: [i32; 3] = [6, 10, 1];
 
 impl Tweak {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Animations, Self::MenuDelay, Self::Transparency, Self::Suggestions, Self::GameMode, Self::WindowedGames, Self::GameCapture, Self::StickyKeys,
-        Self::MouseAcceleration, Self::EndTask, Self::LowLatency, Self::FullPower,
+        Self::MouseAcceleration, Self::EndTask, Self::LowLatency, Self::FullPower, Self::FrameLimit,
     ];
 
     /// The ones this version of Windows has.
@@ -136,7 +137,7 @@ impl Tweak {
         Self::ALL.into_iter().filter(move |t| match t {
             Self::WindowedGames => build >= WINDOWS_11,
             Self::EndTask => build >= WINDOWS_11_2023,
-            Self::LowLatency | Self::FullPower => nvidia::is_here(),
+            Self::LowLatency | Self::FullPower | Self::FrameLimit => nvidia::is_here(),
             _ => true,
         })
     }
@@ -144,14 +145,14 @@ impl Tweak {
     pub fn group(self) -> Group {
         match self {
             Self::Animations | Self::MenuDelay | Self::Transparency | Self::Suggestions => Group::Windows,
-            Self::LowLatency | Self::FullPower => Group::Nvidia,
+            Self::LowLatency | Self::FullPower | Self::FrameLimit => Group::Nvidia,
             _ => Group::Games,
         }
     }
 
     /// Whether one button may change it together with others. The rest are a matter of taste, or have a price.
     pub fn is_for_everyone(self) -> bool {
-        !matches!(self, Self::MouseAcceleration | Self::EndTask | Self::LowLatency | Self::FullPower)
+        !matches!(self, Self::MouseAcceleration | Self::EndTask | Self::LowLatency | Self::FullPower | Self::FrameLimit)
     }
 
     /// The position that makes the PC faster.
@@ -173,6 +174,7 @@ impl Tweak {
             Self::EndTask => "End task on the taskbar",
             Self::LowLatency => "Low latency",
             Self::FullPower => "Full power in games",
+            Self::FrameLimit => "Frame limit for your screen",
         }
     }
 
@@ -190,6 +192,7 @@ impl Tweak {
             Self::EndTask => "Adds End task to the right-click menu of an app on the taskbar, to close a frozen game.",
             Self::LowLatency => "The processor prepares one picture ahead instead of several, so games answer sooner. Can cost a few pictures per second.",
             Self::FullPower => "The card stays at full speed as long as a game runs, which helps against stutter. It uses more power and gets warmer.",
+            Self::FrameLimit => "Stops the card from making pictures your screen can't show, which keeps it cooler and quieter. Best with a G-SYNC screen, where it also prevents tearing.",
         }
     }
 
@@ -207,6 +210,7 @@ impl Tweak {
             Self::EndTask => read_number(TASKBAR, "TaskbarEndTask", 0) != 0,
             Self::LowLatency => nvidia::read(Setting::LowLatency, Scope::Everything).unwrap_or(false),
             Self::FullPower => nvidia::read(Setting::FullPower, Scope::Everything).unwrap_or(false),
+            Self::FrameLimit => nvidia::read(Setting::FrameLimit, Scope::Everything).unwrap_or(false),
         }
     }
 
@@ -270,6 +274,7 @@ impl Tweak {
             Self::EndTask => store(TASKBAR, "TaskbarEndTask"),
             Self::LowLatency => nvidia::write(Setting::LowLatency, on, Scope::Everything),
             Self::FullPower => nvidia::write(Setting::FullPower, on, Scope::Everything),
+            Self::FrameLimit => nvidia::write(Setting::FrameLimit, on, Scope::Everything),
         }
     }
 }
@@ -368,7 +373,14 @@ fn sticky_keys() -> STICKYKEYS {
     keys
 }
 
-fn mouse() -> [i32; 3] {
+/// The same for as long as a game runs. Windows forgets it when the user signs out, so nothing can be left behind.
+pub(crate) fn set_mouse_for_now(mut values: [i32; 3]) -> bool {
+    // SAFETY: the setting is three numbers.
+    unsafe { SystemParametersInfoW(SPI_SETMOUSE, 0, Some(values.as_mut_ptr().cast()), SPIF_SENDCHANGE) }.is_ok()
+}
+
+/// Two thresholds, and whether the pointer speeds up.
+pub(crate) fn mouse() -> [i32; 3] {
     let mut values = USUAL_MOUSE;
     // SAFETY: the setting is three numbers, which is what the pointer leads to.
     let read = unsafe { SystemParametersInfoW(SPI_GETMOUSE, 0, Some(values.as_mut_ptr().cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };

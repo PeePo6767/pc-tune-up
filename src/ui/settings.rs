@@ -216,6 +216,7 @@ fn symbol(tweak: Tweak) -> &'static str {
         Tweak::EndTask => "\u{E711}",
         Tweak::LowLatency => "\u{E916}",
         Tweak::FullPower => "\u{E945}",
+        Tweak::FrameLimit => "\u{E7F4}",
     }
 }
 

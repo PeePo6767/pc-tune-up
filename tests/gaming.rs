@@ -6,14 +6,19 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::{Duration, Instant};
 
 use common::{BELOW_NORMAL, Dummy, Sandbox, TestKey};
-use pc_tune_up::boost::{self, Boost};
+use pc_tune_up::boost::{self, Boost, Controls};
 use pc_tune_up::games::{self, Game, Shops};
 use pc_tune_up::graphics::{Card, Graphics, Maker};
+use pc_tune_up::monitor::CardMeter;
+use pc_tune_up::mouse;
 use pc_tune_up::network::{Kind, Lag};
 use pc_tune_up::nvidia::{self, Scope, Setting};
 use pc_tune_up::power::{self, Power, PowerState};
+use pc_tune_up::regions;
 use pc_tune_up::system::{self, ProcessMonitor, RunningApp, Window};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE};
@@ -183,8 +188,12 @@ fn a_game_is_recognized_while_it_runs() {
     assert_eq!(which(at(r"Java\bin\javaw.exe", "Some Java tool")), None);
 }
 
+/// Two checks open a window of their own, and each looks for the windows of this program. So they take turns.
+static WINDOW: Mutex<()> = Mutex::new(());
+
 #[test]
 fn the_process_list_knows_which_apps_have_a_window() {
+    let _turn = WINDOW.lock();
     let look = || {
         let list = ProcessMonitor::default().read();
         list.into_iter().find(|a| a.ids.iter().any(|id| id.pid == std::process::id())).unwrap().windows.first().map(|w| w.title.clone())
@@ -205,11 +214,21 @@ const FAST: PowerState = PowerState { plan: GUID::from_u128(3), mode: GUID::from
 #[test]
 fn a_boost_puts_everything_back() {
     static POWER: Mutex<PowerState> = Mutex::new(SLOW);
+    static MOUSE: Mutex<[i32; 3]> = Mutex::new([4, 9, 1]);
+    static SCREEN: AtomicBool = AtomicBool::new(false);
     let power = Power {
         read: || Some(*POWER.lock().unwrap()),
         write: |state| { *POWER.lock().unwrap() = state; Ok(()) },
         faster: |now| (now == SLOW).then_some(FAST),
     };
+    let controls = Controls {
+        power,
+        read_mouse: || *MOUSE.lock().unwrap(),
+        write_mouse: |values| { *MOUSE.lock().unwrap() = values; true },
+        keep_screen_on: |on| SCREEN.store(on, SeqCst),
+    };
+    let mouse = || *MOUSE.lock().unwrap();
+    let screen = || SCREEN.load(SeqCst);
     let plan = || *POWER.lock().unwrap();
     let (sandbox, key) = (Sandbox::new("boost"), TestKey::new("boost"));
     let shops = Shops::at(&key.0, &sandbox.path(""));
@@ -227,7 +246,7 @@ fn a_boost_puts_everything_back() {
     let folder = sandbox.path("Notes");
     let record = folder.join("playing.txt");
     let open = || {
-        let boost = Boost::open(&folder, power.clone());
+        let boost = Boost::open(&folder, controls.clone());
         boost.recover();
         boost.set_games(games.clone());
         boost
@@ -251,6 +270,15 @@ fn a_boost_puts_everything_back() {
     let status = boost.update(&with_game(true));
     assert_eq!((status.game.as_deref(), status.held.len(), status.full_power), (Some("Tower"), 1, true));
     assert!(is_slow(&busy) && !is_slow(&other) && plan() == FAST && record.is_file(), "only the chosen app is held back");
+    assert!(boost.is_playing() && screen() && mouse() == [4, 9, 1], "the screen stays on, and the mouse is only changed for those who want it");
+    boost.change(|c| (c.aim, c.screen) = (true, false)).unwrap();
+    boost.update(&with_game(true));
+    assert!(!screen() && mouse() == [0; 3], "both can be changed during the game");
+    boost.change(|c| c.aim = false).unwrap();
+    boost.update(&with_game(true));
+    assert_eq!(mouse(), [4, 9, 1], "with the user's own values");
+    boost.change(|c| (c.aim, c.screen) = (true, true)).unwrap();
+    boost.update(&with_game(true));
     boost.choose("pctuneup-other", true).unwrap();
     assert_eq!(boost.update(&with_game(true)).held.len(), 2, "an app chosen during the game joins in");
     assert!(is_slow(&other));
@@ -268,14 +296,16 @@ fn a_boost_puts_everything_back() {
     assert!(is_slow(&busy), "a game that closes for a moment does not end the boost");
     assert_eq!(boost.update(&with_game(false)), Default::default());
     assert!(!is_slow(&busy) && plan() == SLOW && !record.exists(), "but its end does");
+    assert!(!boost.is_playing() && !screen() && mouse() == [4, 9, 1]);
     assert_eq!(pace(&busy), usual, "the app runs exactly as before");
 
     // The app is ended in the middle of a game, and started again later.
     boost.update(&with_game(true));
-    assert!(is_slow(&busy) && plan() == FAST);
+    assert!(is_slow(&busy) && plan() == FAST && mouse() == [0; 3]);
     drop(boost);
     let boost = open();
     assert!(!is_slow(&busy) && plan() == SLOW && !record.exists(), "the next start puts back what was left");
+    assert!(mouse() == [4, 9, 1] && boost.choices().aim && boost.choices().screen);
     assert_eq!(pace(&busy), usual);
     assert!(boost.choices().on && boost.choices().holds("pctuneup-busy") && !boost.choices().holds("pctuneup-other"), "and the choices are kept");
 
@@ -283,9 +313,10 @@ fn a_boost_puts_everything_back() {
     boost.update(&with_game(true));
     let own = PowerState { plan: GUID::from_u128(9), ..SLOW };
     *POWER.lock().unwrap() = own;
+    *MOUSE.lock().unwrap() = [6, 10, 1];
     boost.turn(false).unwrap();
     assert_eq!(boost.update(&with_game(true)), Default::default(), "switching the boost off ends it during a game");
-    assert!(!is_slow(&busy) && plan() == own);
+    assert!(!is_slow(&busy) && plan() == own && mouse() == [6, 10, 1], "the same goes for the mouse");
 
     // Play works with the switch off, for one game.
     boost.expect_game();
@@ -306,7 +337,7 @@ fn a_boost_puts_everything_back() {
 #[test]
 fn only_harmless_apps_are_held_back() {
     let sandbox = Sandbox::new("choices");
-    let choices = Boost::open(&sandbox.path("Notes"), Power::default()).choices();
+    let choices = Boost::open(&sandbox.path("Notes"), Controls::default()).choices();
     assert!(!choices.on, "the boost is off until the user wants it");
     assert!(["Chrome", "OneDrive", "wallpaper64"].iter().all(|p| choices.holds(p)));
     assert!(["Discord", "obs64", "Spotify"].iter().all(|p| !choices.holds(p)), "talking, recording and music go on unless the user chooses otherwise");
@@ -378,11 +409,11 @@ fn nvidia_settings_switch_on_and_off() {
     if !nvidia::is_here() || nvidia::read(Setting::FullPower, Scope::Everything).is_none() {
         return; // no NVIDIA card
     }
-    let all = || [Setting::FullPower, Setting::LowLatency].map(|s| nvidia::read(s, Scope::Everything));
+    let all = || [Setting::FullPower, Setting::LowLatency, Setting::FrameLimit].map(|s| nvidia::read(s, Scope::Everything));
     let before = all();
     nvidia::remove_spare_profile(NAME).unwrap();
     nvidia::add_spare_profile(NAME).unwrap();
-    let results = [Setting::FullPower, Setting::LowLatency].map(|setting| {
+    let results = [Setting::FullPower, Setting::LowLatency, Setting::FrameLimit].map(|setting| {
         let start = nvidia::read(setting, spare);
         let on = nvidia::write(setting, true, spare).map(|()| nvidia::read(setting, spare));
         let off = nvidia::write(setting, false, spare).map(|()| nvidia::read(setting, spare));
@@ -391,7 +422,108 @@ fn nvidia_settings_switch_on_and_off() {
     });
     nvidia::remove_spare_profile(NAME).unwrap();
     let expected = (Some(false), Ok(Some(true)), Ok(Some(false)), Ok(()));
-    assert_eq!(results, [expected.clone(), expected]);
+    assert_eq!(results, [expected.clone(), expected.clone(), expected]);
     assert!(nvidia::read(Setting::FullPower, spare).is_none(), "nothing of the test is left");
     assert_eq!(all(), before, "and the real settings are as before");
+}
+
+#[test]
+fn a_frame_limit_stays_just_below_the_screen() {
+    assert_eq!([60, 120, 144, 165, 240, 360].map(nvidia::frame_limit), [59, 116, 138, 157, 224, 324]);
+    assert_eq!([0, 1, 60_000].map(nvidia::frame_limit), [30, 30, 30], "nonsense does not make games unplayable");
+}
+
+#[test]
+fn the_graphics_card_is_measured() {
+    let mut meter = CardMeter::default();
+    assert_eq!(meter.read(), None, "there is nothing to compare with yet");
+    std::thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    let second = meter.read();
+    let took = start.elapsed();
+    println!("{second:?} in {took:?}");
+    assert!(took < Duration::from_millis(100), "this happens during games, so it has to be quick: {took:?}");
+    let Some(card) = second else { return }; // a PC without a graphics card
+    assert!((0.0..=1.0).contains(&card.busy) && card.memory <= card.memory_total, "{card:?}");
+}
+
+/// The busiest thread is what decides whether a faster processor would help.
+#[test]
+fn a_busy_thread_is_noticed() {
+    let _turn = WINDOW.lock();
+    // Far outside the screen, because only programs with a window are looked at this closely.
+    // SAFETY: a plain window of a kind that Windows brings along, closed below on the same thread.
+    let window: HWND = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_APPWINDOW, w!("STATIC"), w!("A busy test"), WS_POPUP | WS_VISIBLE, -30_000, -30_000, 50, 50, None, None, None, None) }.unwrap();
+    let stop = AtomicBool::new(false);
+    let own = |list: Vec<RunningApp>| list.into_iter().find(|a| a.ids.iter().any(|id| id.pid == std::process::id())).unwrap();
+    let (first, busy, other) = std::thread::scope(|s| {
+        s.spawn(|| while !stop.load(SeqCst) { std::hint::spin_loop() });
+        let mut monitor = ProcessMonitor::default();
+        let first = own(monitor.read());
+        std::thread::sleep(Duration::from_millis(1000));
+        let list = monitor.read();
+        stop.store(true, SeqCst);
+        let other = list.iter().find(|a| a.windows.is_empty() && a.cpu > 0.0).map_or(0.0, |a| a.busiest);
+        (first, own(list), other)
+    });
+    unsafe { DestroyWindow(window) }.unwrap();
+    assert!(first.busiest == 0.0 && other == 0.0);
+    assert!((0.4..=1.0).contains(&busy.busiest), "a thread that never waits uses about one whole core: {}", busy.busiest);
+}
+
+#[test]
+fn the_screen_can_be_kept_on() {
+    use windows::Win32::System::Power::{CallNtPowerInformation, ES_DISPLAY_REQUIRED, SystemExecutionState};
+    let is_kept_on = || {
+        let mut state = 0u32;
+        // SAFETY: the answer is one number, which is what the pointer leads to.
+        let status = unsafe { CallNtPowerInformation(SystemExecutionState, None, 0, Some((&raw mut state).cast()), 4) };
+        assert!(status.is_ok());
+        state & ES_DISPLAY_REQUIRED.0 != 0
+    };
+    let before = is_kept_on(); // a film may be playing
+    power::keep_screen_on(true);
+    power::keep_screen_on(true);
+    let during = is_kept_on();
+    power::keep_screen_on(false);
+    assert!(during && is_kept_on() == before);
+}
+
+/// Sends reports that move the pointer by nothing at all, so nobody notices.
+#[test]
+fn the_reports_of_the_mouse_are_counted() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput};
+    let stop = AtomicBool::new(false);
+    let seen = Mutex::new(Vec::new());
+    let result = std::thread::scope(|s| {
+        s.spawn(|| {
+            let start = Instant::now();
+            while !stop.load(SeqCst) && start.elapsed() < Duration::from_secs(2) {
+                let still = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_MOVE, ..Default::default() } } };
+                // SAFETY: the list is as long as the slice says.
+                unsafe { SendInput(&[still; 4], size_of::<INPUT>() as i32) };
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            stop.store(true, SeqCst);
+        });
+        mouse::measure(&stop, &|news| seen.lock().unwrap().push(news))
+    });
+    let seen = seen.into_inner().unwrap();
+    println!("{result:?} {seen:?}");
+    assert_eq!(result, Err(mouse::Trouble::Stopped));
+    assert!(seen.len() > 10 && seen.windows(2).all(|w| w[0].1 <= w[1].1));
+    // An invisible desktop, or one that is locked, gets no input at all.
+    if seen.iter().any(|(rate, _)| *rate > 0) {
+        assert!(seen.iter().filter(|(rate, _)| *rate >= 40).count() > seen.len() / 2, "{seen:?}");
+    }
+}
+
+/// Asks the real places. Not every network lets that through, so only the answers are checked.
+#[test]
+fn the_places_of_game_servers_answer() {
+    let start = Instant::now();
+    let found = regions::measure();
+    println!("{} places in {:?}: {:?}", found.len(), start.elapsed(), found.iter().map(|(p, ms)| (p.name, *ms)).collect::<Vec<_>>());
+    assert!(found.is_sorted_by_key(|(_, ms)| *ms) && found.iter().all(|(_, ms)| (1..1500).contains(ms)));
+    assert!(start.elapsed() < Duration::from_secs(20));
 }

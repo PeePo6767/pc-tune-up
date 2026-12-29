@@ -1,10 +1,14 @@
 //! Full speed for the processor while a game runs: another power plan, or Windows' own "Best performance" mode.
 
+use std::sync::Mutex;
+
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::core::{GUID, PCSTR, s, w};
+use windows::Win32::System::Power::{GetSystemPowerStatus, PowerCreateRequest, PowerRequestDisplayRequired, PowerSetRequest, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
+use windows::core::{GUID, PCSTR, PWSTR, s, w};
 
 use crate::settings::{self, BALANCED, HIGH, SAVER};
+use crate::win::Owned;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PowerState {
@@ -45,6 +49,34 @@ pub fn is_on_battery() -> bool {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: plain query into a local.
     unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == 0
+}
+
+/// The wish that Windows leaves the screen on. It ends with this app, whatever happens.
+static SCREEN: Mutex<Option<Wish>> = Mutex::new(None);
+
+struct Wish(#[allow(dead_code)] Owned);
+
+// SAFETY: a handle like this may be closed by any thread.
+unsafe impl Send for Wish {}
+
+pub fn keep_screen_on(on: bool) {
+    let mut wish = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !on {
+        *wish = None;
+    } else if wish.is_none() {
+        let why = REASON_CONTEXT {
+            Version: 0, Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+            Reason: REASON_CONTEXT_0 { SimpleReasonString: PWSTR(w!("A game is running").as_ptr().cast_mut()) },
+        };
+        // SAFETY: Windows only reads the reason, and the handle is closed when the wish is dropped.
+        unsafe {
+            if let Ok(request) = PowerCreateRequest(&why).map(Owned)
+                && PowerSetRequest(request.0, PowerRequestDisplayRequired).is_ok()
+            {
+                *wish = Some(Wish(request));
+            }
+        }
+    }
 }
 
 fn read() -> Option<PowerState> {

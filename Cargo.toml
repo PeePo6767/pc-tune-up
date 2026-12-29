@@ -1,6 +1,6 @@
 [package]
 name = "pc-tune-up"
-version = "2.4.0"
+version = "2.5.0"
 edition = "2024"
 license = "MIT"
 description = "A small, honest tune-up app for Windows: cleanup, uninstalling, startup apps, memory, large files, DNS and proxies."
@@ -59,6 +59,7 @@ features = [
     "Win32_System_Variant",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Accessibility",
+    "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

@@ -18,22 +18,29 @@ pub struct History {
     top: Option<f64>,
     /// None when it only matters what the values were, and not when.
     seconds_apart: Option<usize>,
+    /// Shows everything from start to end, however long that is.
+    is_whole: bool,
     /// With a fitted scale, stops tiny values from filling the chart.
     smallest_top: f64,
 }
 
 impl History {
     pub fn with_top(top: f64) -> Self {
-        Self { samples: VecDeque::new(), top: Some(top), seconds_apart: Some(2), smallest_top: top }
+        Self { samples: VecDeque::new(), top: Some(top), seconds_apart: Some(2), is_whole: false, smallest_top: top }
     }
 
     pub fn fitted(smallest_top: f64) -> Self {
-        Self { samples: VecDeque::new(), top: None, seconds_apart: Some(2), smallest_top }
+        Self { samples: VecDeque::new(), top: None, seconds_apart: Some(2), is_whole: false, smallest_top }
     }
 
     /// For something that was measured once.
     pub fn trace(smallest_top: f64) -> Self {
         Self { seconds_apart: None, ..Self::fitted(smallest_top) }
+    }
+
+    /// For something that is over, given as shares from 0 to 1.
+    pub fn whole(shares: &[f32]) -> Self {
+        Self { samples: shares.iter().map(|s| Some(*s as f64)).collect(), seconds_apart: None, is_whole: true, ..Self::with_top(1.0) }
     }
 
     /// None leaves a gap.
@@ -53,14 +60,16 @@ impl History {
         let columns = ((area.width() / PITCH) as usize).min(CAPACITY);
         let rows = (area.height() / PITCH) as usize;
         let count = self.samples.len();
+        // Counted back from the end, like the columns.
+        let sample_at = |column: usize| if self.is_whole { column * count / columns.max(1) } else { column };
         let largest = self.samples.iter().rev().take(columns).flatten().copied().fold(0.0, f64::max);
         let top = self.top.unwrap_or(self.smallest_top.max(largest * 1.15));
 
         // Counted back from the newest sample, which is at the right.
-        let ago = pointer.map(|p| ((area.right() - p.x) / PITCH) as usize).filter(|ago| *ago < count.min(columns));
+        let ago = pointer.map(|p| ((area.right() - p.x) / PITCH) as usize).filter(|column| *column < columns && sample_at(*column) < count);
         let mut dots = Dots::new(ui, columns * rows / 2);
         for column in 0..columns {
-            let sample = count.checked_sub(column + 1).and_then(|i| self.samples[i]);
+            let sample = count.checked_sub(sample_at(column) + 1).and_then(|i| self.samples[i]);
             // Anything above zero shows at least one dot.
             let filled = sample.map_or(0, |v| ((v / top).min(1.0) * rows as f64).ceil() as usize);
             let x = area.right() - (column as f32 + 0.5) * PITCH;
@@ -78,7 +87,7 @@ impl History {
         }
         dots.show(ui.painter());
         ago.map(|ago| {
-            let value = self.samples[count - 1 - ago].map_or("No answer".into(), format);
+            let value = self.samples[count - 1 - sample_at(ago)].map_or("No answer".into(), format);
             match self.seconds_apart {
                 None => value,
                 Some(_) if ago == 0 => format!("{value}, now"),

@@ -3,6 +3,7 @@
 mod animals;
 mod care;
 mod chart;
+mod checks;
 mod cleanup;
 mod dots;
 mod gaming;
@@ -12,6 +13,7 @@ mod network;
 mod overview;
 mod pet;
 mod pictures;
+mod report;
 mod running;
 mod scene;
 mod settings;
@@ -33,6 +35,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 
 use crate::advisor::Page;
+use crate::monitor::CardLoad;
 use crate::services::{Checkup, Reading, Services};
 use crate::system::{RunningApp, Vitals};
 use crate::win::{self, Started};
@@ -93,6 +96,7 @@ pub struct App {
     memory: History,
     processor: History,
     cpu: f64,
+    card: Option<CardLoad>,
     sampling: bool,
     next_sample: Instant,
     checkup: Option<Checkup>,
@@ -132,6 +136,7 @@ impl App {
         if !theme::apply(ctx, look.theme(dark)) {
             return None;
         }
+        let diary = pc.diary.clone();
         let (finish, finished) = channel();
         let (changes, waiting) = channel::<Job>();
         std::thread::spawn(move || waiting.into_iter().for_each(|job| job()));
@@ -154,6 +159,7 @@ impl App {
             memory: History::with_top(1.0),
             processor: History::with_top(1.0),
             cpu: 0.0,
+            card: None,
             sampling: false,
             next_sample: Instant::now(),
             checkup: None,
@@ -166,7 +172,7 @@ impl App {
             uninstall: Default::default(),
             startup: Default::default(),
             running: Default::default(),
-            gaming: Default::default(),
+            gaming: gaming::Gaming::new(&diary),
             network: Default::default(),
             settings: Default::default(),
         };
@@ -271,6 +277,7 @@ impl App {
         self.memory.add(Some(reading.vitals.memory_used_share()));
         self.processor.add(Some(reading.cpu));
         self.cpu = reading.cpu;
+        self.card = reading.card;
         self.vitals = Some(reading.vitals);
         self.apps = reading.apps;
         self.update_running(false);
@@ -476,6 +483,7 @@ impl eframe::App for App {
         self.stop_search();
         self.stop_waiting();
         self.pc.boost.close();
+        self.gaming.close();
     }
 }
 

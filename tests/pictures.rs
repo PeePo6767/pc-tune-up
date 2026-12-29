@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, TestKey, install, no_power};
+use common::{Sandbox, TestKey, install, no_controls};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -20,7 +20,9 @@ use pc_tune_up::cleaner::{self, CleanResult, CleanTarget};
 use pc_tune_up::games::Shops;
 use pc_tune_up::graphics::{Card, Graphics, Scheduling};
 use pc_tune_up::hardware::{Hardware, MemorySpeed, Screen};
+use pc_tune_up::mouse;
 use pc_tune_up::proxy::ProxyStore;
+use pc_tune_up::regions;
 use pc_tune_up::services::{Checkup, Reading, Services};
 use pc_tune_up::settings::{Switches, Tweak};
 use pc_tune_up::speedtest::{Progress, Speed, Step, Trouble};
@@ -71,16 +73,16 @@ fn draw() {
     }
     let tower = sandbox.file(r"Games\Tower Builder.exe", 10, 0);
     Shops::at(&key.0, &sandbox.path("")).add(&tower).unwrap();
-    Boost::open(&sandbox.path("Notes"), no_power()).turn(true).unwrap();
+    Boost::open(&sandbox.path("Notes"), no_controls()).turn(true).unwrap();
     let pages = [
         (Page::Overview, "overview"), (Page::Cleanup, "cleanup"), (Page::Running, "running"), (Page::Gaming, "gaming"),
-        (Page::Uninstall, "uninstall"), (Page::Themes, "themes"), (Page::Settings, "settings"),
-        (Page::Large, "large"), (Page::Care, "care"), (Page::Startup, "startup"), (Page::Network, "network"),
+        (Page::Uninstall, "uninstall"), (Page::Gaming, "gaming-checks"), (Page::Themes, "themes"), (Page::Settings, "settings"),
+        (Page::Gaming, "gaming-settings"), (Page::Large, "large"), (Page::Care, "care"), (Page::Startup, "startup"), (Page::Network, "network"),
     ];
     // To look at every page in every theme, without touching the README pictures. Not for sharing: some pages show this PC.
     let everything = std::env::var_os("EVERY_PICTURE_TO").map(PathBuf::from);
     let looks = [
-        ("Dust", true, "dark", 0..5), ("Dust", false, "light", 0..5), ("Night", true, "night", 5..6),
+        ("Dust", true, "dark", 0..6), ("Dust", false, "light", 0..6), ("Night", true, "night", 6..7),
         ("Ember", true, "ember", 0..0), ("Deep sea", true, "sea", 0..0), ("Frost", false, "frost", 0..0), ("Blossom", false, "blossom", 0..0),
     ];
     std::thread::scope(|s| {
@@ -90,7 +92,7 @@ fn draw() {
             if !wanted.is_empty() {
                 s.spawn(move || draw_pages(look, dark, wanted, demo(sandbox, key, kind), &|name| folder.join(format!("{name}-{kind}.png"))));
             }
-            if everything.is_none() && wanted.len() == 5 {
+            if everything.is_none() && wanted.len() == 6 {
                 // Halfway through the download, which shows no address of this PC.
                 let services = Services { speed: Arc::new(made_up_speed), ..demo(sandbox, key, &format!("{kind}-speed")) };
                 s.spawn(move || draw_speed_test(look, dark, services, &[("network", 4.4)], &|name| folder.join(format!("{name}-{kind}.png"))));
@@ -118,7 +120,31 @@ fn draw_pages(look: &str, dark: bool, pages: &[(Page, &str)], services: Services
         window.state_mut().show_reading(reading(step));
     }
     for &(page, name) in pages {
+        // With PICTURES_OF=gaming, only those that start like this.
+        if std::env::var("PICTURES_OF").is_ok_and(|start| !name.starts_with(&start)) {
+            continue;
+        }
+        if std::env::var_os("PICTURE_SIZE").is_none() {
+            // High enough for the report about the last game.
+            window.set_size(egui::vec2(1100.0, if name == "gaming" { 930.0 } else { 800.0 }));
+        }
         window.state_mut().go(page);
+        let part = match name {
+            "gaming-settings" => Some("Settings for games"),
+            "gaming-checks" => Some("Checks and fixes"),
+            _ => None,
+        };
+        if let Some(part) = part {
+            window.step();
+            window.get_by_role_and_label(Role::Tab, part).click_accesskit();
+            window.step();
+            window.step();
+        }
+        if name == "gaming-checks" {
+            window.get_by_role_and_label(Role::Button, "Find it").click_accesskit();
+            window.step();
+            window.get_by_role_and_label(Role::Button, "Check my mouse").click_accesskit();
+        }
         window.event(egui::Event::PointerGone); // keeps the animal awake
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(1800) || window.state().is_settling() && start.elapsed() < Duration::from_secs(8) {
@@ -231,8 +257,16 @@ fn demo(sandbox: &Sandbox, key: &TestKey, kind: &str) -> Services {
         care: |_| Ok(false),
         places: Places::at(&key.0, &sandbox.path("")),
         shops: Shops::at(&key.0, &sandbox.path("")),
-        boost: Boost::open(&sandbox.path("Notes"), no_power()),
+        boost: Boost::open(&sandbox.path("Notes"), no_controls()),
         look: sandbox.path(&format!("look-{kind}.txt")),
+        diary: diary(sandbox, kind),
+        regions: || {
+            let ms = [14, 21, 24, 38, 43, 96, 104, 158, 201, 117, 163, 129, 176, 243, 251, 282];
+            let mut all: Vec<_> = regions::PLACES.into_iter().zip(ms).collect();
+            all.sort_by_key(|(_, ms)| *ms);
+            all
+        },
+        mouse: made_up_mouse,
         graphics: || Graphics {
             cards: Card::from_notes("Graphics card", r"pci\ven_10de", "32.0.16.1714", "12-9-2026").into_iter().collect(),
             scheduling: Some(Scheduling { now: true, after_restart: true }),
@@ -240,6 +274,36 @@ fn demo(sandbox: &Sandbox, key: &TestKey, kind: &str) -> Services {
         },
         ..Services::real()
     }
+}
+
+/// The notes about an evening with a made-up game.
+fn diary(sandbox: &Sandbox, kind: &str) -> PathBuf {
+    let file = sandbox.path(&format!("played-{kind}.txt"));
+    let started = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() - 86_400;
+    let course = |name: &str, middle: f64, sway: f64| {
+        let part = |i: i32| {
+            let i = f64::from(i);
+            let loading = if [0.0, 1.0, 23.0, 41.0].contains(&i) { 0.45 } else { 0.0 };
+            ((middle + sway * ((i / 3.0).sin() + (i * 1.7).sin() / 2.0) - loading).clamp(0.08, 0.99) * 1000.0).round().to_string()
+        };
+        format!("{name} {}\r\n", (0..60).map(part).collect::<Vec<_>>().join(" "))
+    };
+    let text = format!(
+        "played 45240 Mountain Racer\r\nplayed 12300 Deep Sea Diver\r\nplayed 2400 Tower Builder\r\nlast {started} 6240 71 {} {} 1200 1050 40 0 0 Mountain Racer\r\n{}{}{}",
+        6 * GB + 700 * MB, 8 * GB, course("card", 0.95, 0.03), course("processor", 0.44, 0.09), course("memory", 0.68, 0.03));
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+fn made_up_mouse(stop: &AtomicBool, progress: &dyn Fn(mouse::Progress)) -> Result<u32, mouse::Trouble> {
+    for i in 0..30 {
+        if stop.load(Relaxed) {
+            return Err(mouse::Trouble::Stopped);
+        }
+        progress((970 + i * 37 % 60, i as f32 / 30.0));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(1000)
 }
 
 fn reading(step: u32) -> Reading {
@@ -255,6 +319,7 @@ fn reading(step: u32) -> Reading {
             uptime: Duration::from_secs(30 * 3600),
         },
         cpu: (0.19 + 0.09 * wave).max(0.04),
+        card: None,
         apps: vec![
             app("msedge", "Web browser", "magnify.exe", 2300, 0.021, 24),
             app("photos", "Photo editor", "charmap.exe", 890, 0.048, 1),
@@ -281,6 +346,7 @@ fn app(process: &str, name: &str, icon: &str, megabytes: u64, cpu: f64, count: u
         memory: megabytes * MB,
         windows: Vec::new(),
         cpu,
+        busiest: 0.0,
         ids: (1..=count).map(|pid| ProcessId { pid, created: 0 }).collect(),
     }
 }

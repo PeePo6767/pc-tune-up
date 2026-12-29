@@ -9,20 +9,23 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Dummy, Mode, Sandbox, SpeedServer, StandIn, TestKey, dead_address, install, no_power};
+use common::{Dummy, Mode, Sandbox, SpeedServer, StandIn, TestKey, dead_address, install, no_controls};
 use egui::{Key, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pc_tune_up::advisor::Page;
 use pc_tune_up::apps::Places;
-use pc_tune_up::boost::Boost;
+use pc_tune_up::boost::{Boost, Controls};
 use pc_tune_up::care::{DriveCare, Job};
 use pc_tune_up::cleaner::{CleanPath, CleanResult, CleanTarget};
 use pc_tune_up::games::Shops;
 use pc_tune_up::graphics::{Card, Graphics, Scheduling};
 use pc_tune_up::hardware::{Hardware, MemorySpeed, Screen};
+use pc_tune_up::monitor::CardLoad;
+use pc_tune_up::mouse;
 use pc_tune_up::network::{Kind, Lag};
 use pc_tune_up::power::{Power, PowerState};
+use pc_tune_up::regions;
 use pc_tune_up::proxy::{ProxyState, ProxyStore, WindowsProxy};
 use pc_tune_up::services::{Checkup, Reading, Services};
 use pc_tune_up::settings::{Switches, Tweak, animations_on};
@@ -51,9 +54,13 @@ fn harmless(sandbox: &Sandbox, key: &TestKey) -> Services {
         care: |_| Err("Not in a test.".into()),
         places: Places::at(&key.0, &sandbox.path("")),
         shops: Shops::at(&key.0, &sandbox.path("")),
-        boost: Boost::open(&sandbox.path("Notes"), no_power()),
+        boost: Boost::open(&sandbox.path("Notes"), no_controls()),
         graphics: Graphics::default,
         lag: || None,
+        regions: Vec::new,
+        mouse: |_, _| Err(mouse::Trouble::Refused),
+        flush_dns: || false,
+        diary: sandbox.path("played.txt"),
         play: |_, _| Err("Not in a test.".into()),
         pick_program: |_| None,
         restart_driver: || Err("Not in a test.".into()),
@@ -479,11 +486,11 @@ fn a_game_gets_more_of_the_pc_while_it_runs() {
     let read = move || {
         let mut apps = look();
         apps.extend(PLAYING.load(SeqCst).then(|| game.clone()));
-        Reading { vitals: Vitals::read(), cpu: 0.0, apps }
+        Reading { vitals: Vitals::read(), cpu: 0.0, card: Some(CardLoad { busy: 0.97, heat: Some(66.0), memory: 5 << 30, memory_total: 8 << 30 }), apps }
     };
     let services = Services {
         read: Arc::new(read),
-        boost: Boost::open(&sandbox.path("Notes"), power),
+        boost: Boost::open(&sandbox.path("Notes"), Controls { power, ..no_controls() }),
         pick_program: |_| PICK.lock().unwrap().clone(),
         play: |file, _| { OPENED.lock().unwrap().push(file.into()); Ok(()) },
         ..harmless(&sandbox, &key)
@@ -493,6 +500,10 @@ fn a_game_gets_more_of_the_pc_while_it_runs() {
     window.state_mut().go(Page::Gaming);
     wait_for(&mut window, "No games found.");
     assert!(!is_on(&window, "Game boost"), "off until the user wants it");
+    assert!(!is_on(&window, "Steady aim") && is_on(&window, "Keep the screen on") && shows(&window, "No game yet"));
+    click(&mut window, Role::Switch, "Steady aim");
+    click(&mut window, Role::Switch, "Keep the screen on");
+    assert!(is_on(&window, "Steady aim") && !is_on(&window, "Keep the screen on") && boost.choices().aim && !boost.choices().screen);
 
     // The game is added, after a program that can't be one.
     *PICK.lock().unwrap() = Some(win::known_folder(&FOLDERID_System).unwrap().join("notepad.exe"));
@@ -512,7 +523,7 @@ fn a_game_gets_more_of_the_pc_while_it_runs() {
     PLAYING.store(true, SeqCst);
     wait_for(&mut window, "Playing Hill Racer. 1 app is held back, and the processor stays at full speed.");
     assert!(dummy.look().slowed && *POWER.lock().unwrap() == 2);
-    assert!(shows(&window, "Playing now"));
+    assert!(shows(&window, "Playing now") && shows(&window, "This game so far") && shows(&window, "Too short to judge"));
     PLAYING.store(false, SeqCst);
     wait_for(&mut window, "Hill Racer has ended, and everything is as it was before.");
     assert!(!dummy.look().slowed && *POWER.lock().unwrap() == 1);
@@ -547,7 +558,7 @@ fn programs_with_the_same_name_are_told_apart() {
     };
     let apps = vec![twin("one", 300 << 20), twin("two", 200 << 20)];
     let services = Services {
-        read: Arc::new(move || Reading { vitals: Vitals::read(), cpu: 0.0, apps: apps.clone() }),
+        read: Arc::new(move || Reading { vitals: Vitals::read(), cpu: 0.0, card: None, apps: apps.clone() }),
         play: |file, _| { STARTED.lock().unwrap().push(file.into()); Ok(()) },
         ..harmless(&sandbox, &key)
     };
@@ -604,8 +615,20 @@ fn the_gaming_page_says_what_holds_games_back() {
         hardware: Hardware { screens: vec![Screen { now: 60, best: 144 }], memory: Some(MemorySpeed { now: 2133, rated: 3200 }) },
         ..Default::default()
     };
+    static FLUSHED: AtomicBool = AtomicBool::new(false);
+    services.flush_dns = || { FLUSHED.store(true, SeqCst); true };
+    services.regions = || regions::PLACES.into_iter().zip(20..).collect();
+    services.mouse = |stop, progress| {
+        progress((990, 0.4));
+        while !stop.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(mouse::Trouble::Stopped)
+    };
     let mut window = open(services);
     window.state_mut().go(Page::Gaming);
+    wait_for(&mut window, "Game boost");
+    click(&mut window, Role::Tab, "Checks and fixes");
     for text in [
         "Driver 560.94 from", "newer ones often make new games run better", "Driver 31.0.101.", "more than one graphics card", "Memory integrity is on",
         "runs on its battery", "Runs at 60 Hz but can do 144 Hz", "Runs at 2,133 MT/s",
@@ -613,7 +636,29 @@ fn the_gaming_page_says_what_holds_games_back() {
         wait_for(&mut window, text);
     }
 
+    // The nearest place comes first, and the far ones only when asked for.
+    press(&mut window, "Find it");
+    wait_for(&mut window, "Frankfurt is nearest");
+    assert!(shows(&window, "Pick Europe Central") && !shows(&window, "Sydney"));
+    press(&mut window, "Show all 16 places");
+    assert!(shows(&window, "Sydney") && !shows(&window, "Show all 16 places"));
+
+    press(&mut window, "Check my mouse");
+    wait_for(&mut window, "990 reports per second");
+    press(&mut window, "Stop");
+    wait_for(&mut window, "Counts how often it tells the PC where it is.");
+
+    press(&mut window, "Forget old addresses");
+    wait_for(&mut window, "Done. Try to connect again.");
+    assert!(FLUSHED.load(SeqCst) && JOBS.lock().unwrap().is_empty());
+    press(&mut window, "Restart sound");
+    wait_for(&mut window, "The sound service was restarted.");
+    press(&mut window, "Restart Bluetooth");
+    wait_for(&mut window, "Bluetooth was restarted.");
+    assert_eq!(std::mem::take(&mut *JOBS.lock().unwrap()), [Job::RestartSound, Job::RestartBluetooth]);
+
     // One button changes only what is better for everyone.
+    click(&mut window, Role::Tab, "Settings for games");
     press(&mut window, "Use fastest settings");
     assert!(shows(&window, "Game capture (Xbox Game Bar): off") && !shows(&window, "Mouse acceleration: off") && !shows(&window, "Window animations: off"));
     press(&mut window, "Change them");
@@ -628,6 +673,7 @@ fn the_gaming_page_says_what_holds_games_back() {
     click(&mut window, Role::Switch, "Graphics card scheduling");
     wait_for(&mut window, "Restart the PC to finish the change.");
     assert!(is_on(&window, "Graphics card scheduling") && JOBS.lock().unwrap().as_slice() == [Job::SchedulingOn]);
+    click(&mut window, Role::Tab, "Checks and fixes");
     press(&mut window, "Check for lag");
     wait_for(&mut window, "Good for games");
     press(&mut window, "Restart driver");
@@ -685,7 +731,7 @@ fn an_app_can_be_slowed_down_from_the_list() {
         apps.retain(|a| a.process == "pctuneup-list");
         apps
     };
-    let services = Services { read: Arc::new(move || Reading { vitals: Vitals::read(), cpu: 0.0, apps: look() }), ..harmless(&sandbox, &key) };
+    let services = Services { read: Arc::new(move || Reading { vitals: Vitals::read(), cpu: 0.0, card: None, apps: look() }), ..harmless(&sandbox, &key) };
     let mut window = open(services);
     window.state_mut().go(Page::Running);
     wait_for(&mut window, "Slow down: ");
@@ -825,4 +871,22 @@ fn the_speed_test_runs_stops_and_explains_itself() {
     press(&mut window, "Test my speed");
     wait(&mut window, "the reason", |w| w.query_by_label_contains("servers could not be reached").is_some());
     assert!(is_ready(&window), "and it can be tried again");
+}
+
+#[test]
+fn the_last_game_is_explained() {
+    let (sandbox, key) = (Sandbox::new("report"), TestKey::new("report"));
+    let program = sandbox.file(r"Games\Hill Racer.exe", 10, 0);
+    let services = harmless(&sandbox, &key);
+    services.shops.add(&program).unwrap();
+    // Played for 90 minutes, with the graphics card at its limit in 9 of 10 looks.
+    let notes = "played 9000 Hill Racer\r\nlast 1798000000 5400 88 6442450944 8589934592 1000 900 0 0 0 Hill Racer\r\ncard 950 990 930\r\nprocessor 410 390\r\nmemory 600\r\n";
+    std::fs::write(sandbox.path("played.txt"), notes).unwrap();
+    let mut window = open(services);
+    window.state_mut().go(Page::Gaming);
+    for text in ["The graphics card set the pace", "Hill Racer, 1 h 30 min on", "fully busy 90% of the time", "88 °C hot", "96%", "88 °C at most, 6.0 GB used", "40%", "60%"] {
+        wait_for(&mut window, text);
+    }
+    wait_for(&mut window, "Added by you, 2 h 30 min with the boost");
+    assert_eq!(std::fs::read_to_string(sandbox.path("played.txt")).unwrap(), notes, "looking changes nothing");
 }

@@ -14,6 +14,16 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// Such as "2 h 5 min". Nobody cares about the seconds of a game.
+pub fn time(seconds: f64) -> String {
+    match (seconds / 60.0) as u64 {
+        0 => "less than a minute".into(),
+        minutes @ 1..60 => format!("{minutes} min"),
+        minutes if minutes % 60 == 0 => format!("{} h", number(minutes / 60)),
+        minutes => format!("{} h {} min", number(minutes / 60), minutes % 60),
+    }
+}
+
 /// 1234567 becomes 1,234,567.
 pub fn number(n: u64) -> String {
     let digits = n.to_string();
